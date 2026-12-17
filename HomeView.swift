@@ -383,6 +383,15 @@ struct MapBottomSheet<Peek: View, Content: View>: View {
     @State private var sheetDragStartHeight: CGFloat = 0
     /// Height of the peek content, once it has been laid out
     @State private var peekHeight: CGFloat = 0
+    /// Gesture translation when the sheet was grabbed; nil while it isn't held
+    @State private var dragOrigin: CGFloat?
+    /// How far from its detent the sheet was when grabbed, so it stays under the finger
+    @State private var caughtOffset: CGFloat = 0
+    /// The spring the sheet is settling on, so a grab can catch it where it is drawn
+    @State private var inFlight: SettleSpring?
+    // Reset by SwiftUI when a drag ends or is cancelled, so the sheet is never left mid-drag
+    @GestureState private var isHandleDragActive = false
+    @GestureState private var isScrollDragActive = false
 
     /// The gap between the sheet and the sides of the screen, and the bottom too
     private let sideMargin = SheetMetrics.margin
@@ -394,10 +403,21 @@ struct MapBottomSheet<Peek: View, Content: View>: View {
     private let handleHeight = SheetMetrics.handleHeight
     private let tabBarHeight = SheetMetrics.tabBarHeight
 
-    // Rubber-band resistance factor — smaller = more resistance at extremes
-    private let rubberBandFactor: CGFloat = 0.35
-
     private let snapAnimation: Animation = .spring(response: 0.38, dampingFraction: 0.86)
+    /// Lands on a detent with a small overshoot, the "ping"
+    private let landingSpring = Spring(duration: 0.42, bounce: 0.24)
+    /// Full screen meets the screen's edges, so it docks there without bouncing past them
+    private let dockingSpring = Spring(duration: 0.4, bounce: 0)
+    /// Fastest fling carried into the landing, so a hard flick can't overshoot wildly
+    private let maxFlingVelocity: CGFloat = 2400
+
+    private struct SettleSpring {
+        let from: CGFloat
+        let to: CGFloat
+        let velocity: CGFloat // points/s, + = growing
+        let spring: Spring
+        let start: Date
+    }
 
     /// The sheet is laid out edge to edge, so its own safe-area insets read as zero; ask the window instead.
     private var windowInsets: UIEdgeInsets { SheetMetrics.windowInsets }
@@ -429,8 +449,7 @@ struct MapBottomSheet<Peek: View, Content: View>: View {
                     return fullH
                 } else if rawH < compactH {
                     // Over-pulling downward: rubber-band
-                    let under = compactH - rawH
-                    return compactH - under * rubberBandFactor
+                    return compactH - rubberBand(compactH - rawH)
                 }
                 return rawH
             }()
@@ -450,25 +469,62 @@ struct MapBottomSheet<Peek: View, Content: View>: View {
 
             let detents: [(SheetDetent, CGFloat)] = [(.compact, compactH), (.mid, midH), (.full, fullH)]
 
-            // The sheet tracks the finger 1:1 while dragging (no animation, so no lag);
-            // only the release is animated, from wherever the finger left it.
-            let settle: (CGFloat, CGFloat) -> Void = { translation, predicted in
-                let next = nextDetent(from: target, translation: translation, predicted: predicted, detents: detents)
-                withAnimation(snapAnimation) {
+            // Springs the sheet to a detent, starting at the speed it is already moving
+            // (points/s, + = growing) so a fling carries straight through into the landing.
+            let settle: (SheetDetent, CGFloat) -> Void = { next, velocity in
+                let to = detentHeight(next, compact: compactH, mid: midH, full: fullH)
+                let distance = to - sheetH
+                // SwiftUI takes the velocity relative to the distance being animated
+                let relativeVelocity = abs(distance) > 1 ? velocity / distance : 0
+                let spring = next == .full ? dockingSpring : landingSpring
+                inFlight = SettleSpring(from: sheetH, to: to, velocity: relativeVelocity * distance, spring: spring, start: Date())
+                withAnimation(.interpolatingSpring(spring, initialVelocity: Double(relativeVelocity))) {
                     dragOffset = 0
                     currentDetent = next
                 }
             }
 
+            // The sheet tracks the finger 1:1 while dragging (no animation, so no lag).
+            // Grabbing it mid-spring catches it where it is drawn, rather than where it was headed.
+            let track: (CGFloat) -> Void = { translation in
+                guard let origin = dragOrigin else {
+                    let shown = presentedHeight() ?? sheetH
+                    var grab = Transaction(animation: nil)
+                    grab.disablesAnimations = true
+                    withTransaction(grab) {
+                        dragOrigin = translation
+                        caughtOffset = target - shown
+                        dragOffset = caughtOffset
+                        inFlight = nil
+                    }
+                    return
+                }
+                dragOffset = caughtOffset + translation - origin
+            }
+
+            // flick: how much further the finger was predicted to coast. velocity: the finger's, + = down.
+            let release: (CGFloat, CGFloat) -> Void = { flick, fingerVelocity in
+                guard dragOrigin != nil else { return }
+                dragOrigin = nil
+                let next = nextDetent(from: target, translation: dragOffset, predicted: dragOffset + flick, detents: detents)
+                if next != currentDetent {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
+                // The finger moving down shrinks the sheet
+                settle(next, min(max(-fingerVelocity, -maxFlingVelocity), maxFlingVelocity))
+            }
+
             let handleDragGesture = DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                .updating($isHandleDragActive) { _, active, _ in active = true }
                 .onChanged { v in
-                    dragOffset = v.translation.height
+                    track(v.translation.height)
                 }
                 .onEnded { v in
-                    settle(v.translation.height, v.predictedEndTranslation.height)
+                    release(v.predictedEndTranslation.height - v.translation.height, v.velocity.height)
                 }
 
             let sheetDragGesture = DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                .updating($isScrollDragActive) { _, active, _ in active = true }
                 .onChanged { v in
                     guard currentDetent == .full else { return }
                     if !isDraggingSheet {
@@ -477,14 +533,11 @@ struct MapBottomSheet<Peek: View, Content: View>: View {
                         isDraggingSheet = true
                         sheetDragStartHeight = v.translation.height
                     }
-                    dragOffset = max(0, v.translation.height - sheetDragStartHeight)
+                    track(max(0, v.translation.height - sheetDragStartHeight))
                 }
                 .onEnded { v in
                     guard isDraggingSheet else { return }
-                    settle(
-                        max(0, v.translation.height - sheetDragStartHeight),
-                        v.predictedEndTranslation.height - sheetDragStartHeight
-                    )
+                    release(v.predictedEndTranslation.height - v.translation.height, v.velocity.height)
                     isDraggingSheet = false
                     sheetDragStartHeight = 0
                 }
@@ -502,6 +555,11 @@ struct MapBottomSheet<Peek: View, Content: View>: View {
                         .frame(maxWidth: .infinity)
                         .contentShape(Rectangle()) // Make it easily draggable
                         .gesture(handleDragGesture)
+                        // A tap steps up through the heights, and back down from full screen
+                        .onTapGesture {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            settle(currentDetent == .full ? .mid : currentDetent.larger, 0)
+                        }
                         // Dragging is not open to everyone: VoiceOver steps through the heights
                         .accessibilityElement()
                         .accessibilityLabel("Panel height")
@@ -562,8 +620,30 @@ struct MapBottomSheet<Peek: View, Content: View>: View {
                 .padding(.bottom, margin)
                 .gesture(handleDragGesture, including: currentDetent == .full ? .subviews : .all)
             }
+            // A drag the system cancelled never gets onEnded, but still has to land on a detent
+            .onChange(of: isHandleDragActive || isScrollDragActive) { _, active in
+                guard !active else { return }
+                isDraggingSheet = false
+                sheetDragStartHeight = 0
+                release(0, 0)
+            }
         }
         .ignoresSafeArea(edges: [.top, .bottom])
+    }
+
+    /// Resistance past the smallest height: gives easily at first, then stiffens.
+    private func rubberBand(_ overshoot: CGFloat) -> CGFloat {
+        let limit: CGFloat = 120
+        return (1 - 1 / (overshoot * 0.55 / limit + 1)) * limit
+    }
+
+    /// Where the sheet is drawn while it springs to a detent, or nil once it has settled.
+    private func presentedHeight() -> CGFloat? {
+        guard let s = inFlight else { return nil }
+        let elapsed = Date().timeIntervalSince(s.start)
+        guard elapsed < 1.5 else { return nil }
+        return CGFloat(s.spring.value(fromValue: Double(s.from), toValue: Double(s.to),
+                                      initialVelocity: Double(s.velocity), time: elapsed))
     }
 
     private func detentHeight(_ d: SheetDetent, compact: CGFloat, mid: CGFloat, full: CGFloat) -> CGFloat {
