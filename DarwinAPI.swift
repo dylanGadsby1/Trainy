@@ -212,6 +212,12 @@ final class DarwinService {
         return updated
     }
 
+    /// Whether the origin's departure board can list a train leaving at `departure`: from
+    /// about four hours before it leaves until three hours after.
+    static func listsDeparture(at departure: Date, now: Date) -> Bool {
+        (-180...maxReachMinutes).contains(Int(departure.timeIntervalSince(now) / 60))
+    }
+
     /// Re-reads the origin departure board and returns `train` with its live times applied.
     /// A train that was found through Realtime Trains is matched by its journey and takes on
     /// its Darwin identity here. Returns nil when the service is not listed: Darwin lists a
@@ -219,8 +225,8 @@ final class DarwinService {
     private func refreshedFromDeparture(_ train: DarwinServiceAdapter, now: Date) async -> DarwinServiceAdapter? {
         guard let departure = train.scheduledDepartureDate else { return nil }
 
+        guard Self.listsDeparture(at: departure, now: now) else { return nil }
         let minutesUntilDeparture = Int(departure.timeIntervalSince(now) / 60)
-        guard (-180...Self.maxReachMinutes).contains(minutesUntilDeparture) else { return nil }
 
         // Start the window half an hour early so a retimed service is still inside it.
         let offset = min(max(minutesUntilDeparture - 30, -Self.maxOffsetMinutes), Self.maxOffsetMinutes)
