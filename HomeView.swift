@@ -2,605 +2,910 @@ import SwiftUI
 import MapKit
 import SwiftData
 
-// MARK: - Train Status Colors
-
-enum TrainStatus {
-    case onTime, delayed, cancelled, arriving
-
-    var label: String {
-        switch self {
-        case .onTime:   return "ON TIME"
-        case .delayed:  return "DELAYED"
-        case .cancelled: return "CANCELLED"
-        case .arriving: return "ARRIVING"
-        }
-    }
-
-    var color: Color {
-        switch self {
-        case .onTime:   return .green
-        case .delayed:  return .orange
-        case .cancelled: return Color(red: 0.95, green: 0.25, blue: 0.25)
-        case .arriving: return Color(red: 0.35, green: 0.75, blue: 1.0)
-        }
-    }
-}
-
-
 // MARK: - My Train Card
 
+/// A card on My Trains: one train, or a journey of several trains shown as one.
 struct MyTrainCard: View {
-    let train: RTTAPIService
-    @Environment(\.colorScheme) private var colorScheme
+    /// What the card shows, whichever of the two it stands for
+    private struct Content {
+        var operators: [OperatorSummary.Operator]
+        var status: (label: String, color: Color)
+        var originCRS: String
+        var destinationCRS: String
+        var scheduledDeparture: String
+        /// Set when the train, or a journey's first train, is leaving late
+        var expectedDeparture: String?
+        var scheduledArrival: String
+        /// Set when the train, or a journey's last train, is due in late
+        var expectedArrival: String?
+        /// 0 before departure, 1 on arrival
+        var progress: (Date) -> Double
+        /// Under the line on the left: the one thing most worth knowing at that moment (see `CardNote`)
+        var note: (Date) -> CardNote?
+        var platform: String
+        var spokenSummary: String
+
+        /// Changes whenever something shown on the card does, so the change can be animated
+        var animationKey: String {
+            [status.label, scheduledDeparture, expectedDeparture ?? "", scheduledArrival, expectedArrival ?? "", platform].joined(separator: "|")
+        }
+    }
+
+    private let content: Content
+
+    init(train: DarwinServiceAdapter) {
+        content = Content(
+            operators: [train].operators,
+            status: (train.trainStatus.label, train.trainStatus.color),
+            originCRS: train.userSearchOriginCRS ?? (train.originCRS.isEmpty ? "UNK" : train.originCRS),
+            destinationCRS: train.userSearchDestinationCRS ?? (train.destinationCRS.isEmpty ? "UNK" : train.destinationCRS),
+            scheduledDeparture: train.scheduledDeparture,
+            expectedDeparture: train.departureDelayMinutes > 0 ? train.realtimeDeparture : nil,
+            scheduledArrival: train.userSearchDestinationScheduledArrivalTime ?? train.userSearchDestinationArrivalTime ?? "--:--",
+            expectedArrival: train.arrivalDelayMinutes > 0 ? train.userSearchDestinationArrivalTime : nil,
+            progress: { train.progress(at: $0) },
+            note: { CardNote.forTrain(train, at: $0) },
+            platform: "Platform \(train.platform)",
+            spokenSummary: train.spokenSummary
+        )
+    }
+
+    /// The whole journey on one card: from where it starts to where it ends, with the
+    /// platform of the train to catch next.
+    init(journey: SavedJourney) {
+        let services = journey.services
+        let first = services.first
+        let last = services.last
+        let origin = first.map { $0.userSearchOriginCRS ?? $0.originCRS } ?? "UNK"
+        let destination = last.map { $0.userSearchDestinationCRS ?? $0.destinationCRS } ?? "UNK"
+        var scheduledArrival = last?.userSearchDestinationScheduledArrivalTime ?? last?.userSearchDestinationArrivalTime ?? "--:--"
+        var expectedArrival = (last?.arrivalDelayMinutes ?? 0) > 0 ? last?.userSearchDestinationArrivalTime : nil
+        // After a change of plan the card still shows when the journey was first meant to end
+        if journey.disruptedBy != nil, journey.minutesLate > 0, let planned = journey.plannedArrival {
+            expectedArrival = last?.userSearchDestinationArrivalTime ?? scheduledArrival
+            scheduledArrival = planned.ukClock
+        }
+        let status = journey.status
+
+        let note = CardNote.forJourney(journey, at: Date())
+
+        // After the first train the platform is at another station, so say which
+        var platform = "Platform TBC"
+        if let boarding = journey.boardingLeg() {
+            let station = boarding.userSearchOriginCRS ?? boarding.originCRS
+            platform = station == origin ? "Platform \(boarding.platform)" : "\(station) · Platform \(boarding.platform)"
+        }
+
+        var spoken = [journey.title]
+        if let first {
+            spoken.append(first.departureDelayMinutes > 0
+                ? "departs \(first.realtimeDeparture), scheduled \(first.scheduledDeparture)"
+                : "departs \(first.scheduledDeparture)")
+        }
+        spoken.append("arrives \(expectedArrival ?? scheduledArrival)")
+        spoken.append(journey.changesText)
+        spoken.append(note.text == spoken.last ? status.label : "\(status.label), \(note.text)")
+
+        content = Content(
+            operators: services.operators,
+            status: status,
+            originCRS: origin,
+            destinationCRS: destination,
+            scheduledDeparture: first?.scheduledDeparture ?? "--:--",
+            expectedDeparture: (first?.departureDelayMinutes ?? 0) > 0 ? first?.realtimeDeparture : nil,
+            scheduledArrival: scheduledArrival,
+            expectedArrival: expectedArrival,
+            progress: { journey.progress(at: $0) },
+            note: { CardNote.forJourney(journey, at: $0) },
+            platform: platform,
+            spokenSummary: spoken.joined(separator: ", ")
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // Top: operator logo + status
             HStack {
-                OperatorLogoBadge(atocCode: train.atocCode, compact: false)
-                if OperatorBrand.from(code: train.atocCode) == nil {
-                    Text(train.atocName ?? "Unknown")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(AdaptiveColor.secondary.resolve(in: colorScheme))
-                        .lineLimit(1)
-                }
+                OperatorSummary(operators: content.operators)
                 Spacer()
-                Text(train.trainStatus.label)
-                    .font(.system(size: 9, weight: .black))
-                    .foregroundColor(train.trainStatus.color)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(train.trainStatus.color.opacity(0.15))
-                    .clipShape(Capsule())
+                StatusPill(content.status.label, color: content.status.color)
+                    .contentTransition(.interpolate)
             }
-            .padding(.bottom, 10)
+            // One height whichever logo it is, so the cards in a row line up
+            .frame(height: 30)
+            .padding(.bottom, 8)
 
-            // Route
-            HStack(alignment: .center, spacing: 0) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(train.userSearchOriginCRS ?? (train.originCRS.isEmpty ? "UNK" : train.originCRS))
-                        .font(.system(size: 20, weight: .black))
-                        .foregroundColor(AdaptiveColor.primary.resolve(in: colorScheme))
-                    HStack(alignment: .lastTextBaseline, spacing: 6) {
-                        Text(train.scheduledDeparture)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(train.delayMinutes > 0 ? AdaptiveColor.tertiary.resolve(in: colorScheme) : AdaptiveColor.secondary.resolve(in: colorScheme))
-                            .strikethrough(train.delayMinutes > 0)
-                        
-                        if train.delayMinutes > 0 {
-                            Text(train.realtimeDeparture)
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundColor(.orange)
-                        }
-                    }
-                }
-                Spacer()
+            // Route: the times are what is glanced at, so they lead; the stations sit small above
+            HStack(alignment: .bottom, spacing: 0) {
+                end(code: content.originCRS, scheduled: content.scheduledDeparture, expected: content.expectedDeparture, alignment: .leading)
+                Spacer(minLength: 2)
                 Image(systemName: "arrow.right")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(AdaptiveColor.tertiary.resolve(in: colorScheme))
-                Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(train.userSearchDestinationCRS ?? (train.destinationCRS.isEmpty ? "UNK" : train.destinationCRS))
-                        .font(.system(size: 20, weight: .black))
-                        .foregroundColor(AdaptiveColor.primary.resolve(in: colorScheme))
-                    HStack(alignment: .lastTextBaseline, spacing: 6) {
-                        if train.delayMinutes > 0 {
-                            Text(train.userSearchDestinationArrivalTime ?? train.realtimeDeparture)
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundColor(.orange)
-                        }
-                        
-                        Text(train.userSearchDestinationScheduledArrivalTime ?? train.userSearchDestinationArrivalTime ?? train.scheduledDeparture)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(train.delayMinutes > 0 ? AdaptiveColor.tertiary.resolve(in: colorScheme) : AdaptiveColor.secondary.resolve(in: colorScheme))
-                            .strikethrough(train.delayMinutes > 0)
-                    }
-                }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.inkTertiary)
+                    .padding(.bottom, 4)
+                Spacer(minLength: 2)
+                end(code: content.destinationCRS, scheduled: content.scheduledArrival, expected: content.expectedArrival, alignment: .trailing)
             }
             .padding(.bottom, 12)
 
-            // Progress bar
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(AdaptiveColor.track.resolve(in: colorScheme))
-                        .frame(height: 4)
-                    Capsule()
-                        .fill(train.trainStatus.color)
-                        // Mocking progress for live departure boards
-                        .frame(width: geo.size.width * 0.1, height: 4)
+            // Progress bar — how far between departure and arrival the train is right now
+            TimelineView(.periodic(from: .now, by: 30)) { timeline in
+                GeometryReader { geo in
+                    let travelled = geo.size.width * content.progress(timeline.date)
 
-                    Image(systemName: "tram.fill")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(4)
-                        .background(train.trainStatus.color)
-                        .clipShape(Circle())
-                        .offset(x: max(0, geo.size.width * 0.1 - 11), y: -15)
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.track)
+                            .frame(height: 4)
+                        Capsule()
+                            .fill(content.status.color)
+                            .frame(width: travelled, height: 4)
+
+                        Image(systemName: "tram.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(4)
+                            .background(content.status.color, in: Circle())
+                            .offset(x: min(max(0, travelled - 11), geo.size.width - 22), y: -15)
+                    }
                 }
             }
             .frame(height: 28)
 
-            // Platform
+            // What is happening, kept up to date by the minute, and the platform
             HStack {
-                Spacer()
-                HStack(spacing: 4) {
-                    Image(systemName: "signpost.right.fill")
-                        .font(.system(size: 10))
-                        .foregroundColor(AdaptiveColor.tertiary.resolve(in: colorScheme))
-                    Text("Platform \(train.platform)")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(AdaptiveColor.tertiary.resolve(in: colorScheme))
+                TimelineView(.everyMinute) { timeline in
+                    if let note = content.note(timeline.date) {
+                        Label(note.text, systemImage: note.systemImage)
+                            .font(.caption.weight(note.isUrgent ? .semibold : .medium))
+                            .foregroundStyle(note.color)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
                 }
+                Spacer()
+                Label(content.platform, systemImage: "signpost.right.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.inkSecondary)
+                    .lineLimit(1)
+                    .layoutPriority(1)
             }
         }
         .padding(16)
-        .background(Color(red: 1, green: 1, blue: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(AdaptiveColor.cardStroke.resolve(in: colorScheme), lineWidth: 1)
-        )
-        .shadow(color: Color.appleBlack.opacity(0.06), radius: 8, y: 2)
+        .cardSurface()
+        // A new delay or status settles in rather than snapping: the times roll over
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: content.animationKey)
+        // Codes and struck-through times make little sense read one by one
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(content.spokenSummary)
+    }
+
+    /// One end of the route: the station's code with the timetabled time struck out beside it
+    /// when the train is not keeping to it, and the time to go by underneath, large.
+    private func end(code: String, scheduled: String, expected: String?, alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 0) {
+            HStack(spacing: 5) {
+                Text(code)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.inkSecondary)
+                if expected != nil {
+                    Text(scheduled)
+                        .font(.caption)
+                        .foregroundStyle(Color.inkTertiary)
+                        .strikethrough()
+                }
+            }
+            Text(expected ?? scheduled)
+                .font(.title2.weight(.bold))
+                .foregroundStyle(expected == nil ? Color.ink : Color.statusDelayed)
+                .contentTransition(.numericText())
+        }
+        .monospacedDigit()
+        // A narrow card only just fits both ends: never break one across lines
+        .lineLimit(1)
+        .fixedSize()
+    }
+}
+
+// MARK: - What Is Happening
+
+/// The line under a My Trains card: of everything the app knows about a train or journey,
+/// the one thing most worth knowing now. In order: it is cancelled, a change is in doubt,
+/// there is disruption on the route, why it is late, when it leaves or gets in, and
+/// otherwise the day and the changes.
+@MainActor
+struct CardNote {
+    var text: String
+    var systemImage: String
+    var color: Color
+    /// Something has gone wrong: set a little heavier
+    var isUrgent = false
+
+    /// Within this many minutes, "Leaves in …" beats the day and the changes
+    private static let soon = 60
+
+    static func forTrain(_ train: DarwinServiceAdapter, at now: Date) -> CardNote? {
+        if let problem = problem(with: train) { return problem }
+        return timing(of: train, at: now) ?? train.dayLabel(at: now).map { CardNote(text: $0, systemImage: "calendar", color: .inkSecondary) }
+    }
+
+    static func forJourney(_ journey: SavedJourney, at now: Date) -> CardNote {
+        let services = journey.services
+        if services.contains(where: \.isCancelledService) {
+            return CardNote(text: "A train is cancelled · other ways", systemImage: "xmark.octagon.fill", color: .statusCancelled, isUrgent: true)
+        }
+        if let risk = journey.connectionAtRisk(at: now), let warning = risk.warning {
+            return CardNote(text: warning, systemImage: risk.systemImage, color: risk.color, isUrgent: true)
+        }
+        // The train being caught next, or the one being travelled on
+        let current = journey.currentLeg(at: now) ?? journey.boardingLeg(at: now)
+        if services.contains(where: { LiveDisruptions.shared.disruptions(for: $0).contains(where: \.isOnRoute) }) {
+            return CardNote(text: "Disruption on your route", systemImage: "exclamationmark.triangle.fill", color: .statusCancelled, isUrgent: true)
+        }
+        if let current, let reason = shortReason(current), current.trainStatus == .delayed {
+            return CardNote(text: reason, systemImage: "clock.fill", color: .statusDelayed, isUrgent: true)
+        }
+        if let current, let timing = timing(of: current, at: now, isFirst: current.journeyKey == services.first?.journeyKey) {
+            return timing
+        }
+        let plain = [services.first?.dayLabel(at: now), journey.changesText].compactMap { $0 }.joined(separator: " · ")
+        return CardNote(text: plain, systemImage: "arrow.triangle.swap", color: .inkSecondary)
+    }
+
+    /// Cancelled, disruption on the route, or why it is late
+    private static func problem(with train: DarwinServiceAdapter) -> CardNote? {
+        if train.isCancelledService {
+            return CardNote(text: shortReason(train).map { "Cancelled · \($0)" } ?? "Cancelled · see other trains",
+                            systemImage: "xmark.octagon.fill", color: .statusCancelled, isUrgent: true)
+        }
+        if LiveDisruptions.shared.disruptions(for: train).contains(where: \.isOnRoute) {
+            return CardNote(text: "Disruption on your route", systemImage: "exclamationmark.triangle.fill", color: .statusCancelled, isUrgent: true)
+        }
+        if train.trainStatus == .delayed, let reason = shortReason(train) {
+            return CardNote(text: reason, systemImage: "clock.fill", color: .statusDelayed, isUrgent: true)
+        }
+        return nil
+    }
+
+    /// "Leaves in 12 min" within the hour, then "Arrives in 7 min" once it is on its way
+    private static func timing(of train: DarwinServiceAdapter, at now: Date, isFirst: Bool = true) -> CardNote? {
+        guard !train.isCancelledService, train.hasArrived != true else { return nil }
+        if let departure = train.expectedDepartureDate, departure > now {
+            let minutes = Int((departure.timeIntervalSince(now) / 60).rounded(.up))
+            guard minutes <= soon else { return nil }
+            let what = isFirst ? "Leaves" : "Next train leaves"
+            return CardNote(text: minutes <= 1 ? "\(what) now" : "\(what) in \(minutes) min", systemImage: "figure.walk", color: .brand)
+        }
+        if let arrival = train.expectedArrivalDate, arrival > now {
+            let minutes = Int((arrival.timeIntervalSince(now) / 60).rounded(.up))
+            return CardNote(text: minutes <= 1 ? "Arriving now" : "Arrives in \(minutes) min", systemImage: "clock", color: .inkSecondary)
+        }
+        return nil
+    }
+
+    /// Darwin's sentence cut to the cause: "This train has been delayed by a signalling
+    /// fault" becomes "Signalling fault".
+    private static func shortReason(_ train: DarwinServiceAdapter) -> String? {
+        guard var reason = train.disruptionReason?.trimmingCharacters(in: .whitespacesAndNewlines), !reason.isEmpty else { return nil }
+        for prefix in ["This train has been delayed by", "This train has been cancelled because of", "This train has been cancelled due to",
+                       "This train is being delayed by", "This train has been delayed due to", "This is due to", "Due to", "because of", "by"] {
+            if reason.lowercased().hasPrefix(prefix.lowercased()) {
+                reason = String(reason.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        for article in ["a ", "an ", "the "] where reason.lowercased().hasPrefix(article) {
+            reason = String(reason.dropFirst(article.count))
+        }
+        if reason.hasSuffix(".") { reason.removeLast() }
+        guard let first = reason.first else { return nil }
+        return first.uppercased() + reason.dropFirst()
     }
 }
 
 // MARK: - Shared Bottom Sheet Container
 
-enum SheetDetent: CaseIterable {
-    case compact, peek, mid, full
+enum SheetDetent {
+    case compact, mid, full
 
-    /// Share of the available height the sheet occupies when resting here.
-    var fraction: CGFloat {
+    var larger: SheetDetent { self == .compact ? .mid : .full }
+    var smaller: SheetDetent { self == .full ? .mid : .compact }
+
+    fileprivate var spokenName: String {
         switch self {
-        case .compact: return 0.22
-        case .peek:    return 0.38
-        case .mid:     return 0.62
-        case .full:    return 0.90
+        case .compact: return "Small"
+        case .mid:     return "Half"
+        case .full:    return "Full screen"
         }
     }
 }
 
+struct ScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
 /// A generic draggable bottom sheet that floats above the map with side margins.
-///
-/// Motion model:
-/// • The sheet is laid out once at its tallest size and slid with `offset`, so
-///   dragging never relayouts the content.
-/// • While a finger is down the sheet tracks it 1:1 — no animation lag.
-/// • Grabbing the sheet mid-flight catches it exactly where it is on screen.
-/// • On release we project where the fling would coast to, snap to the nearest
-///   detent and hand the finger's velocity to a lively spring, so the motion
-///   carries straight through and lands with a little bounce.
-struct MapBottomSheet<Content: View>: View {
+/// Sizes the bottom sheet shares with what sits behind it.
+enum SheetMetrics {
+    /// The gap between the sheet and the sides and bottom of the screen
+    static let margin: CGFloat = 10
+    /// The drag handle with its padding
+    static let handleHeight: CGFloat = 22
+    /// UIKit's tab bar, which floats over the bottom of the sheet
+    static let tabBarHeight: CGFloat = 49
+
+    /// The sheet's height at its smallest, for a peek of `peekHeight`, without the gap below it
+    static func compactHeight(peekHeight: CGFloat, bottomInset: CGFloat) -> CGFloat {
+        handleHeight + peekHeight + 12 + tabBarHeight + bottomInset
+    }
+
+    /// The window's safe-area insets: views laid out edge to edge read their own as zero.
+    @MainActor
+    static var windowInsets: UIEdgeInsets {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        return scene?.keyWindow?.safeAreaInsets ?? .zero
+    }
+}
+
+struct MapBottomSheet<Peek: View, Content: View>: View {
+    let peek: Peek
     let content: Content
-    init(detent: Binding<SheetDetent>, @ViewBuilder content: () -> Content) {
+
+    /// - Parameters:
+    ///   - peek: What the sheet shows at its smallest height. That height is fitted to it.
+    ///   - content: Everything below, reached by pulling the sheet up.
+    ///   - publishing: Receives the height of this sheet's peek, for another sheet to borrow.
+    ///   - borrowedPeekHeight: Another sheet's peek height. The smallest height is fitted to it
+    ///     instead, so the two sheets stand equally far out; the content fills the difference.
+    init(
+        detent: Binding<SheetDetent>,
+        publishing publishedPeekHeight: Binding<CGFloat>? = nil,
+        borrowedPeekHeight: CGFloat? = nil,
+        @ViewBuilder peek: () -> Peek,
+        @ViewBuilder content: () -> Content
+    ) {
         self._currentDetent = detent
+        self.publishedPeekHeight = publishedPeekHeight
+        self.borrowedPeekHeight = borrowedPeekHeight
+        self.peek = peek()
         self.content = content()
     }
 
     @Binding var currentDetent: SheetDetent
-
-    /// Height the sheet rests at, or is springing towards. nil until first layout.
-    @State private var restHeight: CGFloat?
-    /// Finger travel since the sheet was grabbed (+ = downwards).
-    @State private var dragTranslation: CGFloat = 0
-    /// Gesture translation at the moment the sheet was grabbed; nil when not dragging.
+    private let publishedPeekHeight: Binding<CGFloat>?
+    private let borrowedPeekHeight: CGFloat?
+    @State private var dragOffset: CGFloat = 0
+    @State private var scrollOffset: CGFloat = 0
+    @State private var isDraggingSheet: Bool = false
+    @State private var sheetDragStartHeight: CGFloat = 0
+    /// Height of the peek content, once it has been laid out
+    @State private var peekHeight: CGFloat = 0
+    /// Gesture translation when the sheet was grabbed; nil while it isn't held
     @State private var dragOrigin: CGFloat?
-    /// Gesture translation at which the list handed a pull-down over to the sheet.
-    @State private var handoffStart: CGFloat?
-    @State private var isScrolledToTop = true
-    @State private var availableHeight: CGFloat = 0
+    /// How far from its detent the sheet was when grabbed, so it stays under the finger
+    @State private var caughtOffset: CGFloat = 0
+    /// The spring the sheet is settling on, so a grab can catch it where it is drawn
     @State private var inFlight: SettleSpring?
+    // Reset by SwiftUI when a drag ends or is cancelled, so the sheet is never left mid-drag
+    @GestureState private var isHandleDragActive = false
+    @GestureState private var isScrollDragActive = false
 
-    // Reset by SwiftUI when a gesture ends *or* is cancelled, so we never get stuck mid-drag.
-    @GestureState private var isHandleGestureActive = false
-    @GestureState private var isScrollGestureActive = false
-
-    private let sideMargin: CGFloat = 10
+    /// The gap between the sheet and the sides of the screen, and the bottom too
+    private let sideMargin = SheetMetrics.margin
     private let cornerRadius: CGFloat = 38
-    /// Sheet that hangs below the screen edge so overshoot never reveals a gap.
-    private let bottomOverhang: CGFloat = 160
-    /// Snappy with a small overshoot — the "ping" when the sheet lands.
-    private let spring = Spring(duration: 0.42, bounce: 0.24)
-    /// How far ahead (in seconds of coasting) a fling is projected when picking a detent.
-    private let flingProjection: CGFloat = 0.2
+    /// The bottom corners follow the screen's own rounded corners, the margin in from them,
+    /// so the gap looks the same all the way round
+    private let bottomCornerRadius: CGFloat = 46
+
+    private let handleHeight = SheetMetrics.handleHeight
+    private let tabBarHeight = SheetMetrics.tabBarHeight
+
+    private let snapAnimation: Animation = .spring(response: 0.38, dampingFraction: 0.86)
+    /// Lands on a detent with a small overshoot, the "ping"
+    private let landingSpring = Spring(duration: 0.42, bounce: 0.24)
+    /// Full screen meets the screen's edges, so it docks there without bouncing past them
+    private let dockingSpring = Spring(duration: 0.4, bounce: 0)
+    /// Fastest fling carried into the landing, so a hard flick can't overshoot wildly
     private let maxFlingVelocity: CGFloat = 2400
 
     private struct SettleSpring {
         let from: CGFloat
         let to: CGFloat
         let velocity: CGFloat // points/s, + = growing
+        let spring: Spring
         let start: Date
     }
 
+    /// The sheet is laid out edge to edge, so its own safe-area insets read as zero; ask the window instead.
+    private var windowInsets: UIEdgeInsets { SheetMetrics.windowInsets }
+
     var body: some View {
         GeometryReader { geo in
-            let available = geo.size.height
-            let sheetShape = UnevenRoundedRectangle(topLeadingRadius: cornerRadius, bottomLeadingRadius: 0, bottomTrailingRadius: 0, topTrailingRadius: cornerRadius, style: .continuous)
+            let screenH = geo.size.height
+            let insets = windowInsets
+            // What the tab bar covers at the bottom of the sheet
+            let coveredH = tabBarHeight + insets.bottom
+
+            // Fitted to the peek content, so none of it is cut off behind the tab bar. A share
+            // of the screen until that has been measured, and never more than half of it.
+            let borrowed = borrowedPeekHeight ?? 0
+            let fittedPeekH = borrowed > 0 ? borrowed : peekHeight
+            let compactH: CGFloat = fittedPeekH > 0
+                ? min(SheetMetrics.compactHeight(peekHeight: fittedPeekH, bottomInset: insets.bottom), screenH * 0.5)
+                : screenH * 0.22
+            let midH:     CGFloat = screenH * 0.62
+            let fullH:    CGFloat = screenH
+
+            let target = detentHeight(currentDetent, compact: compactH, mid: midH, full: fullH)
+
+            // Apply rubber-band resistance at the extremes
+            let rawH = target - dragOffset
+            let sheetH: CGFloat = {
+                if rawH > fullH {
+                    // Already covering the screen: nowhere further to go
+                    return fullH
+                } else if rawH < compactH {
+                    // Over-pulling downward: rubber-band
+                    return compactH - rubberBand(compactH - rawH)
+                }
+                return rawH
+            }()
+
+            // 0 at the medium detent, 1 when covering the screen. Past medium the card sheds its
+            // side margins and rounded corners and grows under the status bar.
+            let expansion = min(max((sheetH - midH) / (fullH - midH), 0), 1)
+            let margin = sideMargin * (1 - expansion)
+            let radius = cornerRadius * (1 - expansion)
+            let bottomRadius = bottomCornerRadius * (1 - expansion)
+            let topInset = insets.top * expansion
+
+            // At its smallest the sheet is the peek alone. The rest fades in as the sheet
+            // opens, so it is never seen in pieces around the floating tab bar.
+            // A sheet at a borrowed height has room to spare under its peek, which the rest fills.
+            let reveal = borrowed > 0 ? 1 : min(max((sheetH - compactH) / 60, 0), 1)
+
+            let detents: [(SheetDetent, CGFloat)] = [(.compact, compactH), (.mid, midH), (.full, fullH)]
+
+            // Springs the sheet to a detent, starting at the speed it is already moving
+            // (points/s, + = growing) so a fling carries straight through into the landing.
+            let settle: (SheetDetent, CGFloat) -> Void = { next, velocity in
+                let to = detentHeight(next, compact: compactH, mid: midH, full: fullH)
+                let distance = to - sheetH
+                // SwiftUI takes the velocity relative to the distance being animated
+                let relativeVelocity = abs(distance) > 1 ? velocity / distance : 0
+                let spring = next == .full ? dockingSpring : landingSpring
+                inFlight = SettleSpring(from: sheetH, to: to, velocity: relativeVelocity * distance, spring: spring, start: Date())
+                withAnimation(.interpolatingSpring(spring, initialVelocity: Double(relativeVelocity))) {
+                    dragOffset = 0
+                    currentDetent = next
+                }
+            }
+
+            // The sheet tracks the finger 1:1 while dragging (no animation, so no lag).
+            // Grabbing it mid-spring catches it where it is drawn, rather than where it was headed.
+            let track: (CGFloat) -> Void = { translation in
+                guard let origin = dragOrigin else {
+                    let shown = presentedHeight() ?? sheetH
+                    var grab = Transaction(animation: nil)
+                    grab.disablesAnimations = true
+                    withTransaction(grab) {
+                        dragOrigin = translation
+                        caughtOffset = target - shown
+                        dragOffset = caughtOffset
+                        inFlight = nil
+                    }
+                    return
+                }
+                dragOffset = caughtOffset + translation - origin
+            }
+
+            // flick: how much further the finger was predicted to coast. velocity: the finger's, + = down.
+            let release: (CGFloat, CGFloat) -> Void = { flick, fingerVelocity in
+                guard dragOrigin != nil else { return }
+                dragOrigin = nil
+                let next = nextDetent(from: target, translation: dragOffset, predicted: dragOffset + flick, detents: detents)
+                if next != currentDetent {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
+                // The finger moving down shrinks the sheet
+                settle(next, min(max(-fingerVelocity, -maxFlingVelocity), maxFlingVelocity))
+            }
+
+            let handleDragGesture = DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                .updating($isHandleDragActive) { _, active, _ in active = true }
+                .onChanged { v in
+                    track(v.translation.height)
+                }
+                .onEnded { v in
+                    release(v.predictedEndTranslation.height - v.translation.height, v.velocity.height)
+                }
+
+            let sheetDragGesture = DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                .updating($isScrollDragActive) { _, active, _ in active = true }
+                .onChanged { v in
+                    guard currentDetent == .full else { return }
+                    if !isDraggingSheet {
+                        // Only take over from the scroll view once it is at its top and being pulled down
+                        guard scrollOffset >= -1 && v.translation.height > 0 else { return }
+                        isDraggingSheet = true
+                        sheetDragStartHeight = v.translation.height
+                    }
+                    track(max(0, v.translation.height - sheetDragStartHeight))
+                }
+                .onEnded { v in
+                    guard isDraggingSheet else { return }
+                    release(v.predictedEndTranslation.height - v.translation.height, v.velocity.height)
+                    isDraggingSheet = false
+                    sheetDragStartHeight = 0
+                }
 
             VStack(spacing: 0) {
-                grabber
-                    .gesture(handleDrag)
-                    .onTapGesture { cycleDetent() }
+                Spacer(minLength: 0)
 
-                // Content — scrollable only when fully expanded
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 20) {
-                        content
+                VStack(spacing: 0) {
+                    // Drag handle
+                    Capsule()
+                        .fill(Color.inkTertiary.opacity(0.5))
+                        .frame(width: 36, height: 4)
+                        .padding(.top, 10 + topInset)
+                        .padding(.bottom, 8)
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle()) // Make it easily draggable
+                        .gesture(handleDragGesture)
+                        // A tap steps up through the heights, and back down from full screen
+                        .onTapGesture {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            settle(currentDetent == .full ? .mid : currentDetent.larger, 0)
+                        }
+                        // Dragging is not open to everyone: VoiceOver steps through the heights
+                        .accessibilityElement()
+                        .accessibilityLabel("Panel height")
+                        .accessibilityValue(currentDetent.spokenName)
+                        .accessibilityAdjustableAction { direction in
+                            withAnimation(snapAnimation) {
+                                currentDetent = direction == .increment ? currentDetent.larger : currentDetent.smaller
+                            }
+                        }
+
+                    // Content — scrollable only when fully expanded
+                    ScrollView(.vertical, showsIndicators: false) {
+                        ZStack(alignment: .top) {
+                            GeometryReader { proxy in
+                                Color.clear.preference(key: ScrollOffsetKey.self, value: proxy.frame(in: .named("bottomSheetScroll")).minY)
+                            }.frame(height: 0)
+
+                            VStack(alignment: .leading, spacing: 20) {
+                                VStack(alignment: .leading, spacing: 20) {
+                                    peek
+                                }
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                                    // The first measurement sets the height; later ones (a train
+                                    // added, a larger text size) move the sheet to it
+                                    publishedPeekHeight?.wrappedValue = height
+                                    if peekHeight == 0 {
+                                        peekHeight = height
+                                    } else {
+                                        withAnimation(snapAnimation) { peekHeight = height }
+                                    }
+                                }
+
+                                content
+                                    .opacity(reveal)
+                                    .accessibilityHidden(reveal == 0)
+                            }
+                            // Clear of the tab bar when scrolled to the end
+                            .padding(.bottom, coveredH + 16)
+                        }
                     }
-                    .padding(.bottom, 40 + bottomOverhang)
-                    .visualEffect { effect, proxy in
-                        // Pulling down at the top of the list moves the sheet, so cancel
-                        // the scroll view's own bounce there to keep content pinned to it.
-                        effect.offset(x: 0, y: -max(0, proxy.frame(in: .scrollView).minY))
+                    .coordinateSpace(name: "bottomSheetScroll")
+                    .onPreferenceChange(ScrollOffsetKey.self) { value in
+                        scrollOffset = value
                     }
+                    .simultaneousGesture(sheetDragGesture, including: currentDetent == .full ? .all : .none)
+                    // Freeze the list while the sheet itself is being pulled down, so the two don't move at once
+                    .scrollDisabled(currentDetent != .full || isDraggingSheet)
                 }
-                .onScrollGeometryChange(for: Bool.self) { scroll in
-                    scroll.contentOffset.y + scroll.contentInsets.top <= 0.5
-                } action: { _, atTop in
-                    isScrolledToTop = atTop
-                }
-                .scrollDisabled(currentDetent != .full)
-                .simultaneousGesture(scrollPullDrag, including: currentDetent == .full ? .all : .none)
+                .frame(height: max(compactH * 0.4, sheetH))
+                .frame(maxWidth: .infinity)
+                .background(
+                    UnevenRoundedRectangle(topLeadingRadius: radius, bottomLeadingRadius: bottomRadius, bottomTrailingRadius: bottomRadius, topTrailingRadius: radius, style: .continuous)
+                        .fill(Color.surface)
+                )
+                .clipShape(UnevenRoundedRectangle(topLeadingRadius: radius, bottomLeadingRadius: bottomRadius, bottomTrailingRadius: bottomRadius, topTrailingRadius: radius, style: .continuous))
+                .padding(.horizontal, margin)
+                // Floats clear of the bottom edge by the same gap as the sides, until it fills the screen
+                .padding(.bottom, margin)
+                .gesture(handleDragGesture, including: currentDetent == .full ? .subviews : .all)
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: height(of: .full, in: available) + bottomOverhang, alignment: .top)
-            .background(sheetShape.fill(Color(red: 1, green: 1, blue: 1)))
-            .clipShape(sheetShape)
-            .padding(.horizontal, sideMargin)
-            .gesture(handleDrag, including: currentDetent == .full ? .subviews : .all)
-            .offset(y: available - visibleHeight(in: available))
-            .onChange(of: available, initial: true) { _, newHeight in
-                availableHeight = newHeight
-                if dragOrigin == nil {
-                    restHeight = height(of: currentDetent, in: newHeight)
-                }
+            // A drag the system cancelled never gets onEnded, but still has to land on a detent
+            .onChange(of: isHandleDragActive || isScrollDragActive) { _, active in
+                guard !active else { return }
+                isDraggingSheet = false
+                sheetDragStartHeight = 0
+                release(0, 0)
             }
         }
-        .ignoresSafeArea(edges: .bottom)
-        .onChange(of: currentDetent) { _, newDetent in
-            // Detent changed from outside (another tab, a button) — glide there.
-            guard dragOrigin == nil, let current = restHeight else { return }
-            let target = height(of: newDetent, in: availableHeight)
-            guard abs(target - current) > 0.5 else { return }
-            settle(from: current, to: target, velocity: 0)
-        }
-        .onChange(of: isHandleGestureActive) { _, active in
-            if !active { finishCancelledDrag() }
-        }
-        .onChange(of: isScrollGestureActive) { _, active in
-            if !active { finishCancelledDrag() }
-        }
+        .ignoresSafeArea(edges: [.top, .bottom])
     }
 
-    private var grabber: some View {
-        Capsule()
-            .fill(Color.primary.opacity(0.18))
-            .frame(width: 36, height: 5)
-            .padding(.top, 10)
-            .padding(.bottom, 8)
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle()) // Whole top strip is grabbable
-            .accessibilityElement()
-            .accessibilityLabel("Resize sheet")
-            .accessibilityAddTraits(.isButton)
+    /// Resistance past the smallest height: gives easily at first, then stiffens.
+    private func rubberBand(_ overshoot: CGFloat) -> CGFloat {
+        let limit: CGFloat = 120
+        return (1 - 1 / (overshoot * 0.55 / limit + 1)) * limit
     }
 
-    // MARK: Gestures
-
-    /// Drags the sheet from the grabber, or from anywhere when not fully expanded.
-    private var handleDrag: some Gesture {
-        // Global space: the sheet moves under the finger, so local coordinates would feed back.
-        DragGesture(minimumDistance: 4, coordinateSpace: .global)
-            .updating($isHandleGestureActive) { _, active, _ in active = true }
-            .onChanged { v in
-                track(v.translation.height)
-            }
-            .onEnded { v in
-                release(velocity: v.velocity.height)
-            }
+    /// Where the sheet is drawn while it springs to a detent, or nil once it has settled.
+    private func presentedHeight() -> CGFloat? {
+        guard let s = inFlight else { return nil }
+        let elapsed = Date().timeIntervalSince(s.start)
+        guard elapsed < 1.5 else { return nil }
+        return CGFloat(s.spring.value(fromValue: Double(s.from), toValue: Double(s.to),
+                                      initialVelocity: Double(s.velocity), time: elapsed))
     }
 
-    /// When fully expanded, a pull-down that starts with the list at its top drags the sheet.
-    private var scrollPullDrag: some Gesture {
-        DragGesture(minimumDistance: 4, coordinateSpace: .global)
-            .updating($isScrollGestureActive) { _, active, _ in active = true }
-            .onChanged { v in
-                guard currentDetent == .full else { return }
-                if handoffStart == nil {
-                    guard isScrolledToTop, v.translation.height > 0 else { return }
-                    handoffStart = v.translation.height
-                }
-                // Pushing back up past the hand-off point returns control to the list.
-                track(max(0, v.translation.height - (handoffStart ?? 0)))
-            }
-            .onEnded { v in
-                guard handoffStart != nil else { return }
-                handoffStart = nil
-                release(velocity: v.velocity.height)
-            }
-    }
-
-    // MARK: Motion
-
-    private func track(_ translation: CGFloat) {
-        if dragOrigin == nil {
-            // Catch the sheet exactly where it is on screen, even mid-spring.
-            // Setting it without animation also stops the spring in flight.
-            let caught = presentedHeight()
-            var grab = Transaction(animation: nil)
-            grab.disablesAnimations = true
-            withTransaction(grab) {
-                restHeight = caught
-                dragTranslation = 0
-                dragOrigin = translation
-                inFlight = nil
-            }
-            return
-        }
-        dragTranslation = translation - (dragOrigin ?? 0)
-    }
-
-    private func release(velocity fingerVelocity: CGFloat) {
-        guard dragOrigin != nil else { return }
-        let from = visibleHeight(in: availableHeight)
-
-        // Finger moving down shrinks the sheet; dampen it while rubber-banding.
-        var velocity = -fingerVelocity
-        if from > height(of: .full, in: availableHeight) || from < height(of: .compact, in: availableHeight) {
-            velocity *= 0.35
-        }
-        velocity = min(max(velocity, -maxFlingVelocity), maxFlingVelocity)
-
-        let target = targetDetent(from: from, velocity: velocity)
-        if target != currentDetent {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        }
-
-        dragOrigin = nil
-        settle(from: from, to: height(of: target, in: availableHeight), velocity: velocity)
-        currentDetent = target
-    }
-
-    /// A drag that was cancelled (never got `onEnded`) still has to land somewhere.
-    private func finishCancelledDrag() {
-        guard !isHandleGestureActive, !isScrollGestureActive else { return }
-        handoffStart = nil
-        if dragOrigin != nil { release(velocity: 0) }
-    }
-
-    private func settle(from: CGFloat, to: CGFloat, velocity: CGFloat) {
-        let distance = to - from
-        // SwiftUI wants velocity relative to the distance being animated.
-        let relativeVelocity = abs(distance) > 1 ? velocity / distance : 0
-        inFlight = SettleSpring(from: from, to: to, velocity: relativeVelocity * distance, start: Date())
-        withAnimation(.interpolatingSpring(spring, initialVelocity: Double(relativeVelocity))) {
-            restHeight = to
-            dragTranslation = 0
+    private func detentHeight(_ d: SheetDetent, compact: CGFloat, mid: CGFloat, full: CGFloat) -> CGFloat {
+        switch d {
+        case .compact: return compact
+        case .mid:     return mid
+        case .full:    return full
         }
     }
 
-    private func targetDetent(from current: CGFloat, velocity: CGFloat) -> SheetDetent {
-        let detents = SheetDetent.allCases
-        let projected = current + velocity * flingProjection
-        var target = detents.min {
-            abs(height(of: $0, in: availableHeight) - projected) < abs(height(of: $1, in: availableHeight) - projected)
-        } ?? currentDetent
+    /// Snaps to the detent nearest to where the sheet would coast to, so a long drag or a
+    /// flick can cross several detents, and a short deliberate drag still moves one step.
+    private func nextDetent(from height: CGFloat, translation: CGFloat, predicted: CGFloat, detents: [(SheetDetent, CGFloat)]) -> SheetDetent {
+        let released = height - translation
+        let projected = height - predicted
+        let nearest = { (h: CGFloat) in detents.min { abs($0.1 - h) < abs($1.1 - h) }!.0 }
 
-        // A deliberate flick never snaps back against its own direction.
-        if velocity > 300, height(of: target, in: availableHeight) < current {
-            target = detents.first { height(of: $0, in: availableHeight) > current } ?? .full
-        } else if velocity < -300, height(of: target, in: availableHeight) > current {
-            target = detents.last { height(of: $0, in: availableHeight) < current } ?? .compact
-        }
-        return target
-    }
+        let byPosition = nearest(projected)
+        if byPosition != currentDetent { return byPosition }
 
-    private func cycleDetent() {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        switch currentDetent {
-        case .compact: currentDetent = .peek
-        case .peek:    currentDetent = .mid
-        case .mid:     currentDetent = .full
-        case .full:    currentDetent = .peek
-        }
-    }
-
-    // MARK: Geometry
-
-    private func height(of detent: SheetDetent, in available: CGFloat) -> CGFloat {
-        available * detent.fraction
-    }
-
-    /// The height the sheet is laid out at for the current state (animations aside).
-    private func visibleHeight(in available: CGFloat) -> CGFloat {
-        let base = restHeight ?? height(of: currentDetent, in: available)
-        return rubberBand(base - dragTranslation,
-                          lower: height(of: .compact, in: available),
-                          upper: height(of: .full, in: available))
-    }
-
-    /// Where the sheet actually is on screen right now — including a spring in flight.
-    private func presentedHeight() -> CGFloat {
-        if let s = inFlight {
-            let elapsed = Date().timeIntervalSince(s.start)
-            if elapsed < 1.5 {
-                return CGFloat(spring.value(fromValue: Double(s.from),
-                                            toValue: Double(s.to),
-                                            initialVelocity: Double(s.velocity),
-                                            time: elapsed))
-            }
-        }
-        return visibleHeight(in: availableHeight)
-    }
-
-    /// UIScrollView-style resistance past the ends: gives easily, then stiffens.
-    private func rubberBand(_ value: CGFloat, lower: CGFloat, upper: CGFloat) -> CGFloat {
-        func resist(_ overshoot: CGFloat) -> CGFloat {
-            let limit: CGFloat = 120
-            return (1 - 1 / (overshoot * 0.55 / limit + 1)) * limit
-        }
-        if value > upper { return upper + resist(value - upper) }
-        if value < lower { return lower - resist(lower - value) }
-        return value
+        // Didn't coast far enough to reach another detent: a clear flick still steps one along
+        let flick = predicted - translation
+        guard abs(flick) > 120, let i = detents.firstIndex(where: { $0.0 == currentDetent }) else { return nearest(released) }
+        let step = flick < 0 ? i + 1 : i - 1
+        return detents[min(max(step, 0), detents.count - 1)].0
     }
 }
 
 // MARK: - Home Sheet Content (used by ContentView tab)
 
 struct HomeSheetView: View {
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var modelContext
 
-    @State private var selectedTrain: RTTAPIService?
-    @State private var trainToDelete: SavedTrain?
+    @State private var selectedTrain: DarwinServiceAdapter?
+    /// The journey of several trains whose page is showing
+    @State private var selectedJourney: JourneyRoute?
+    /// One train, or every train still to run of a journey, waiting on the confirmation to remove it
+    @State private var trainsToDelete: [SavedTrain] = []
     @State private var showingDeleteConfirmation = false
 
     // HomeSheetView owns the query so it can delete entries
     @Query(filter: #Predicate<SavedTrain> { $0.isPast == false }) private var mySavedTrains: [SavedTrain]
-    private var liveServices: [RTTAPIService] { mySavedTrains.compactMap { $0.service } }
+    private var liveServices: [DarwinServiceAdapter] { mySavedTrains.compactMap { $0.service } }
+    /// Past trains too: a journey's first train may already have run when its second is still to come
+    @Query private var allSavedTrains: [SavedTrain]
+    /// What the cards stand for: each train followed on its own, and each journey of several as one
+    private var items: [TravelItem] { allSavedTrains.travelItems(past: false) }
+
+    @ScaledMetric(relativeTo: .body) private var cardWidth: CGFloat = 220
 
     @Binding var currentDetent: SheetDetent
-    @Binding var selectedTab: Int
+    /// Height of the title and train cards, which Rail History fits its smallest height to
+    @Binding var peekHeight: CGFloat
+    /// Opens Add Train
+    var onAddTrain: () -> Void
+    /// Opens Add Train for the train after this one, as the next of its journey
+    var onAddNextTrain: (SavedTrain) -> Void = { _ in }
 
     var body: some View {
-        MapBottomSheet(detent: $currentDetent) {
-            homeContent
+        MapBottomSheet(detent: $currentDetent, publishing: $peekHeight) {
+            header
+            trainCards
+        } content: {
+            quickStats
         }
         .sheet(item: $selectedTrain) { train in
-            JourneyDashboardView(journey: train.toTrainJourney(), rawService: train)
+            // Show the saved train as it is now, not as it was when the sheet opened
+            let current = liveServices.first { $0.isSameJourney(as: train) } ?? train
+            let saved = mySavedTrains.first { $0.service?.isSameJourney(as: train) == true }
+            JourneyDashboardView(journey: current.toTrainJourney(), rawService: current, onRemove: {
+                selectedTrain = nil
+                if let saved {
+                    remove(saved)
+                }
+            }, onAddNext: saved?.nextTrainStart == nil ? nil : {
+                selectedTrain = nil
+                if let saved { addNextTrain(after: saved) }
+            })
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(item: $selectedJourney) { journey in
+            // Each train of the journey opens from here, on its own screen
+            NavigationStack {
+                JourneyDetailView(journeyID: journey.id, onAddNext: { last in
+                    selectedJourney = nil
+                    addNextTrain(after: last)
+                })
+            }
+            .presentationDragIndicator(.visible)
         }
         .confirmationDialog(
-            "Remove Train",
+            trainsToDelete.count > 1 ? "Remove Journey" : "Remove Train",
             isPresented: $showingDeleteConfirmation,
             titleVisibility: .visible
         ) {
             Button("Remove", role: .destructive) {
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
-                if let train = trainToDelete {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                        modelContext.delete(train)
-                        try? modelContext.save()
-                    }
-                }
-                trainToDelete = nil
+                trainsToDelete.forEach(remove)
+                trainsToDelete = []
             }
             Button("Cancel", role: .cancel) {
-                trainToDelete = nil
+                trainsToDelete = []
             }
         } message: {
-            Text("Are you sure you want to remove this train from My Trains?")
+            Text(trainsToDelete.count > 1
+                 ? "Are you sure you want to remove this journey from My Trains?"
+                 : "Are you sure you want to remove this train from My Trains?")
         }
     }
 
-    @ViewBuilder
-    private var homeContent: some View {
-        // Header
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("MY TRAINS")
-                    .font(.system(size: 11, weight: .black))
-                    .foregroundColor(AdaptiveColor.tertiary.resolve(in: colorScheme))
-                    .tracking(1.5)
-                Text(liveServices.isEmpty ? "No Trains Added" : "My Departures")
-                    .font(.system(size: 22, weight: .black))
-                    .foregroundColor(AdaptiveColor.primary.resolve(in: colorScheme))
+    /// Add Train opens from the main screen, so a train's or journey's own sheet has to finish
+    /// closing first.
+    private func addNextTrain(after train: SavedTrain) {
+        Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            onAddNextTrain(train)
+        }
+    }
+
+    private func remove(_ train: SavedTrain) {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        if let service = train.service {
+            LiveActivityManager.shared.endTracking(for: service)
+        }
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+            modelContext.delete(train)
+            try? modelContext.save()
+        }
+        // A journey's Live Activity ends with the last of its trains
+        LiveActivityManager.shared.updateJourney(with: allSavedTrains)
+    }
+
+    private var header: some View {
+        SheetHeader("My Trains") {
+            Button(action: onAddTrain) {
+                Label("Add train", systemImage: "plus")
             }
-            Spacer()
-            HStack(spacing: 10) {
-                // Profile button moved to top left of Map
-            }
+            .buttonStyle(.filledIcon)
         }
         .padding(.horizontal, 20)
         .padding(.top, 4)
+    }
 
-        // Horizontal train cards
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 14) {
-                // Live train cards
-                ForEach(mySavedTrains) { savedTrain in
-                    if let train = savedTrain.service {
-                        ZStack(alignment: .topTrailing) {
-                            Button {
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                selectedTrain = train
-                            } label: {
-                                MyTrainCard(train: train)
-                                    .frame(width: 220)
-                            }
-                            .buttonStyle(.plain)
-
-                            // Delete button
-                            Button {
-                                trainToDelete = savedTrain
-                                showingDeleteConfirmation = true
-                            } label: {
-                                ZStack {
-                                    Circle()
-                                        .fill(.regularMaterial)
-                                        .frame(width: 24, height: 24)
-                                        .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 9, weight: .black))
-                                        .foregroundColor(.primary)
+    @ViewBuilder
+    private var trainCards: some View {
+        if items.isEmpty {
+            Button(action: onAddTrain) {
+                HStack(spacing: 14) {
+                    Image(systemName: "tram.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Color.brand)
+                        .frame(width: 44, height: 44)
+                        .background(Color.brandTint, in: Circle())
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Add your first train")
+                            .font(.headline)
+                            .foregroundStyle(Color.ink)
+                        Text("Follow it live, with its platform and any delay.")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.inkSecondary)
+                            .multilineTextAlignment(.leading)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.inkTertiary)
+                        .accessibilityHidden(true)
+                }
+                .padding(16)
+                .cardSurface()
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 20)
+        } else {
+            // Horizontal train cards
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 14) {
+                    ForEach(items) { item in
+                        Group {
+                        switch item {
+                        case .train(let savedTrain):
+                            if let train = savedTrain.service {
+                                Button {
+                                    selectedTrain = train
+                                } label: {
+                                    MyTrainCard(train: train)
+                                        // A lone card has the row to itself
+                                        .containerRelativeFrame(.horizontal) { width, _ in
+                                            items.count == 1 ? width - 40 : cardWidth
+                                        }
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityHint("Shows the journey")
+                                .contextMenu {
+                                    ShareLink(item: train.shareMessage()) {
+                                        Label("Share Journey", systemImage: "square.and.arrow.up")
+                                    }
+                                    if savedTrain.nextTrainStart != nil {
+                                        Button("Add Next Train", systemImage: "arrow.triangle.branch") {
+                                            onAddNextTrain(savedTrain)
+                                        }
+                                    }
+                                    Button("Remove Train", systemImage: "trash", role: .destructive) {
+                                        trainsToDelete = [savedTrain]
+                                        showingDeleteConfirmation = true
+                                    }
                                 }
                             }
+
+                        case .journey(let journey):
+                            Button {
+                                selectedJourney = JourneyRoute(id: journey.id)
+                            } label: {
+                                MyTrainCard(journey: journey)
+                                    // A little wider: its platform may come with a station
+                                    .containerRelativeFrame(.horizontal) { width, _ in
+                                        items.count == 1 ? width - 40 : cardWidth + 40
+                                    }
+                            }
                             .buttonStyle(.plain)
-                            .offset(x: 6, y: -6)
+                            .accessibilityHint("Shows each train of the journey")
+                            .contextMenu {
+                                ShareLink(item: journey.shareMessage()) {
+                                    Label("Share Journey", systemImage: "square.and.arrow.up")
+                                }
+                                if let last = journey.legs.last, last.nextTrainStart != nil {
+                                    Button("Add Next Train", systemImage: "arrow.triangle.branch") {
+                                        onAddNextTrain(last)
+                                    }
+                                }
+                                Button("Remove Journey", systemImage: "trash", role: .destructive) {
+                                    // A train that has already run stays, in Rail History
+                                    trainsToDelete = journey.legs.filter { !$0.isPast }
+                                    showingDeleteConfirmation = true
+                                }
+                            }
                         }
+                        }
+                        // A card added or taken away grows in or shrinks out, rather than jumping
+                        .transition(.scale(scale: 0.9).combined(with: .opacity))
                     }
                 }
-
-                // Add card — always last, to the right of trains
-                Button {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.55)) {
-                        selectedTab = 2
-                        currentDetent = .full
-                    }
-                } label: {
-                    VStack(spacing: 10) {
-                        ZStack {
-                            Circle()
-                                .fill(Color.appleBlack.opacity(0.08))
-                                .frame(width: 48, height: 48)
-                            Image(systemName: "plus")
-                                .font(.system(size: 20, weight: .bold))
-                                .foregroundColor(Color.appleBlack)
-                        }
-                        Text("Add Train")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(Color.appleBlack)
-                    }
-                    .frame(width: 120, height: 148)
-                    .background(Color(red: 1, green: 1, blue: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .strokeBorder(Color.appleBlack.opacity(0.18),
-                                          style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-                    )
-                }
-                .buttonStyle(.plain)
+                .animation(.spring(response: 0.45, dampingFraction: 0.85), value: items.map(\.id))
+                .padding(.horizontal, 20)
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 8) // Give the X button room to not clip
         }
+    }
 
-        // Quick stats
+    private var quickStats: some View {
         let activeCount = liveServices.count
         let onTimeCount = liveServices.filter { $0.trainStatus == .onTime }.count
         let delayedCount = liveServices.filter { $0.trainStatus == .delayed }.count
         let cancelledCount = liveServices.filter { $0.trainStatus == .cancelled }.count
-        
+
         let onTimeStr = activeCount == 0 ? "-" : "\(onTimeCount)"
         let delayedStr = activeCount == 0 ? "-" : "\(delayedCount)"
         let cancelledStr = activeCount == 0 ? "-" : "\(cancelledCount)"
 
-        HStack(spacing: 12) {
-            QuickStatTile(icon: "checkmark.circle.fill", label: "On Time",   value: onTimeStr,    color: .green)
-            QuickStatTile(icon: "exclamationmark.triangle.fill", label: "Delayed",   value: delayedStr,   color: .orange)
-            QuickStatTile(icon: "xmark.octagon.fill",    label: "Cancelled", value: cancelledStr, color: Color(red: 0.95, green: 0.25, blue: 0.25))
+        return HStack(spacing: 12) {
+            QuickStatTile(icon: "checkmark.circle.fill", label: "On time",   value: onTimeStr,    color: .statusOnTime)
+            QuickStatTile(icon: "exclamationmark.triangle.fill", label: "Delayed",   value: delayedStr,   color: .statusDelayed)
+            QuickStatTile(icon: "xmark.octagon.fill",    label: "Cancelled", value: cancelledStr, color: .statusCancelled)
         }
         .padding(.horizontal, 20)
     }
@@ -615,8 +920,7 @@ struct HomeView: View {
             span: MKCoordinateSpan(latitudeDelta: 5.5, longitudeDelta: 5.5)
         )
     )
-    @State private var currentDetent: SheetDetent = .peek
-    @State private var selectedTab: Int = 0
+    @State private var currentDetent: SheetDetent = .compact
 
     var body: some View {
         ZStack {
@@ -632,7 +936,7 @@ struct HomeView: View {
             .mapStyle(.standard(elevation: .realistic))
             .ignoresSafeArea()
 
-            HomeSheetView(currentDetent: $currentDetent, selectedTab: $selectedTab)
+            HomeSheetView(currentDetent: $currentDetent, peekHeight: .constant(0), onAddTrain: {})
         }
     }
 }
@@ -640,7 +944,6 @@ struct HomeView: View {
 // MARK: - Quick Stat Tile
 
 struct QuickStatTile: View {
-    @Environment(\.colorScheme) private var colorScheme
     let icon: String
     let label: String
     let value: String
@@ -648,30 +951,27 @@ struct QuickStatTile: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(color)
-                Spacer()
-            }
+            Image(systemName: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(color)
             Text(value)
-                .font(.system(size: 28, weight: .black))
-                .foregroundColor(AdaptiveColor.primary.resolve(in: colorScheme))
+                .font(.title.weight(.bold))
+                .foregroundStyle(Color.ink)
             Text(label)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(AdaptiveColor.secondary.resolve(in: colorScheme))
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Color.inkSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .frame(maxWidth: .infinity)
-        .background(Color(red: 1, green: 1, blue: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(color.opacity(0.20), lineWidth: 1)
-        )
+        .cardSurface()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label): \(value == "-" ? "none" : value)")
     }
 }
 
 #Preview {
     HomeView()
+        .modelContainer(for: [SavedTrain.self, SavedRoute.self], inMemory: true)
 }

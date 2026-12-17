@@ -1,199 +1,362 @@
 import SwiftUI
 import SwiftData
 
-// MARK: - Add Train Sheet View
+// MARK: - Add Train
 
-struct AddTrainSheetView: View {
-    @Binding var selectedTab: Int
-    @Binding var currentDetent: SheetDetent
-    
+/// The search the user is filling in. ContentView holds it, so it is still there the next
+/// time Add Train opens.
+struct TrainSearchDraft {
+    var origin: UKStation?
+    var destination: UKStation?
+    var date = Date()
+}
+
+/// A search that has been run: what the results screen is showing.
+struct TrainSearchQuery: Hashable {
+    let origin: UKStation
+    let destination: UKStation
+    let date: Date
+}
+
+/// Add Train, as a sheet of its own: the search form, then its results, then one train's
+/// details with the button that adds it.
+struct AddTrainView: View {
+    @Binding var draft: TrainSearchDraft
+    /// Set when the train picked is to be the next one of this saved train's journey
+    var continuing: SavedTrain? = nil
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \SavedRoute.addedAt, order: .reverse) private var savedRoutes: [SavedRoute]
+
+    @State private var showingOriginPicker = false
+    @State private var showingDestinationPicker = false
+    /// The search whose results are showing
+    @State private var search: TrainSearchQuery?
+    /// The saved route whose commute is being set
+    @State private var commuteRoute: SavedRoute?
+
     var body: some View {
-        MapBottomSheet(detent: $currentDetent) {
-            AddTrainSheetContent(selectedTab: $selectedTab)
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 24) {
+                    if let previous = continuing?.service {
+                        ContinuingCard(previous: previous)
+                    }
+
+                    routeCard
+
+                    Button {
+                        if let origin = draft.origin, let destination = draft.destination {
+                            search = TrainSearchQuery(origin: origin, destination: destination, date: draft.date)
+                        }
+                    } label: {
+                        Label("Search Trains", systemImage: "magnifyingglass")
+                    }
+                    .buttonStyle(.primary)
+                    .disabled(draft.origin == nil || draft.destination == nil)
+
+                    if !savedRoutes.isEmpty {
+                        savedRoutesSection
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+            }
+            .background(Color.surface)
+            .navigationTitle(continuing == nil ? "Add Train" : "Add Next Train")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+                if let origin = draft.origin, let destination = draft.destination {
+                    ToolbarItem(placement: .primaryAction) {
+                        SaveRouteButton(originCRS: origin.crs, destinationCRS: destination.crs)
+                    }
+                }
+            }
+            .navigationDestination(item: $search) { query in
+                TrainResultsView(query: query, continuing: continuing) {
+                    dismiss()
+                }
+            }
+            .sheet(item: $commuteRoute) { route in
+                NavigationStack {
+                    CommuteEditorView(route: route)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { commuteRoute = nil }
+                            }
+                        }
+                }
+            }
         }
+        .onAppear {
+            // A search left half-filled yesterday should not ask about yesterday
+            if draft.date < Date() {
+                draft.date = Date()
+            }
+        }
+    }
+
+    // MARK: - Route
+
+    private var routeCard: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                Button {
+                    showingOriginPicker = true
+                } label: {
+                    stationRow("From", station: draft.origin, placeholder: "Choose a station", isDestination: false)
+                }
+                .buttonStyle(.plain)
+                .sheet(isPresented: $showingOriginPicker) {
+                    StationPickerView(selectedStation: $draft.origin)
+                }
+
+                Divider()
+                    .padding(.leading, 66)
+
+                Button {
+                    showingDestinationPicker = true
+                } label: {
+                    stationRow("To", station: draft.destination, placeholder: "Choose a station", isDestination: true)
+                }
+                .buttonStyle(.plain)
+                .sheet(isPresented: $showingDestinationPicker) {
+                    StationPickerView(selectedStation: $draft.destination)
+                }
+            }
+            // Sits on the line between From and To, whatever height the rows come to
+            .overlay(alignment: .trailing) {
+                swapButton
+                    .padding(.trailing, 10)
+            }
+
+            Divider()
+                .padding(.leading, 66)
+
+            // Date & Time Picker
+            HStack(spacing: 14) {
+                Image(systemName: "calendar")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(Color.brand)
+                    .frame(width: 36, height: 36)
+                    .background(Color.brandTint, in: Circle())
+                    .accessibilityHidden(true)
+                DatePicker(
+                    "Leaving",
+                    selection: $draft.date,
+                    in: Date()...,
+                    displayedComponents: [.date, .hourAndMinute]
+                )
+                .labelsHidden()
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+        }
+        .cardSurface()
+    }
+
+    private func stationRow(_ label: String, station: UKStation?, placeholder: String, isDestination: Bool) -> some View {
+        HStack(spacing: 14) {
+            // Hollow where the journey starts, solid where it ends
+            ZStack {
+                Circle()
+                    .fill(Color.brandTint)
+                    .frame(width: 36, height: 36)
+                if isDestination {
+                    Circle()
+                        .fill(Color.brand)
+                        .frame(width: 11, height: 11)
+                } else {
+                    Circle()
+                        .strokeBorder(Color.brand, lineWidth: 2.5)
+                        .frame(width: 11, height: 11)
+                }
+            }
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.inkSecondary)
+                Text(station?.name ?? placeholder)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(station == nil ? Color.inkSecondary : Color.ink)
+                    .lineLimit(1)
+            }
+            // Room for the swap button
+            Spacer(minLength: 52)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .contentShape(Rectangle())
+    }
+
+    /// Turns the journey round, for the way back.
+    private var swapButton: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                (draft.origin, draft.destination) = (draft.destination, draft.origin)
+            }
+        } label: {
+            Image(systemName: "arrow.up.arrow.down")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(Color.ink)
+                .frame(width: 36, height: 36)
+                .background(Color.surface, in: Circle())
+                .overlay(Circle().strokeBorder(Color.divider, lineWidth: 1))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(draft.origin == nil && draft.destination == nil)
+        .accessibilityLabel("Swap stations")
+    }
+
+    // MARK: - Saved Routes
+
+    private var savedRoutesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel("Saved routes")
+                .padding(.leading, 4)
+
+            VStack(spacing: 0) {
+                ForEach(Array(savedRoutes.enumerated()), id: \.element.id) { index, route in
+                    if index > 0 {
+                        Divider()
+                            .padding(.leading, 66)
+                    }
+                    savedRouteRow(route)
+                }
+            }
+            .cardSurface()
+
+            Text("Touch and hold a route to make it your commute. Trainy then follows your usual train for you.")
+                .font(.footnote)
+                .foregroundStyle(Color.inkSecondary)
+                .padding(.horizontal, 4)
+        }
+    }
+
+    @ViewBuilder
+    private func savedRouteRow(_ route: SavedRoute) -> some View {
+        if let origin = route.origin, let destination = route.destination {
+            HStack(spacing: 0) {
+                // The route as saved: one tap searches it from now
+                Button {
+                    search(from: origin, to: destination)
+                } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: route.isCommute ? "briefcase.fill" : "star.fill")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(Color.brand)
+                            .frame(width: 36, height: 36)
+                            .background(Color.brandTint, in: Circle())
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(origin.name)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Color.ink)
+                                .lineLimit(1)
+                            Text("to \(destination.name)")
+                                .font(.footnote)
+                                .foregroundStyle(Color.inkSecondary)
+                                .lineLimit(1)
+                            if let commute = route.commuteSummary {
+                                Text("Commute · \(commute)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.brand)
+                                    .lineLimit(1)
+                            }
+                            EngineeringWorksBadge(originCRS: route.originCRS, destinationCRS: route.destinationCRS)
+                        }
+                        Spacer(minLength: 8)
+                    }
+                    .padding(.leading, 16)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                // The way back
+                Button {
+                    search(from: destination, to: origin)
+                } label: {
+                    Label("Return", systemImage: "arrow.uturn.left")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.ink)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 36)
+                        .background(Color.subtleFill, in: Capsule())
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 16)
+                .accessibilityLabel("Search return journey")
+            }
+            .contextMenu {
+                Button(route.isCommute ? "Edit Commute" : "Set as Commute", systemImage: "briefcase") {
+                    commuteRoute = route
+                }
+                Button("Remove Route", systemImage: "star.slash", role: .destructive) {
+                    modelContext.delete(route)
+                    try? modelContext.save()
+                }
+            }
+        }
+    }
+
+    /// Fills in the stations and shows trains leaving from now.
+    private func search(from origin: UKStation, to destination: UKStation) {
+        draft.origin = origin
+        draft.destination = destination
+        draft.date = Date()
+        search = TrainSearchQuery(origin: origin, destination: destination, date: draft.date)
     }
 }
 
-struct AddTrainSheetContent: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @Binding var selectedTab: Int
+// MARK: - Save Route Button
 
-    @State private var originStation: UKStation?
-    @State private var destinationStation: UKStation?
-    @State private var showingOriginPicker = false
-    @State private var showingDestinationPicker = false
-    @State private var showingResults = false
-    @State private var journeyDate = Date()
+/// A star that saves the route between two stations, or removes it once saved. For a toolbar.
+struct SaveRouteButton: View {
+    let originCRS: String
+    let destinationCRS: String
+
+    @Environment(\.modelContext) private var modelContext
+    @Query private var routes: [SavedRoute]
+
+    private var saved: SavedRoute? {
+        routes.first { $0.originCRS == originCRS && $0.destinationCRS == destinationCRS }
+    }
 
     var body: some View {
-        Group {
-            if showingResults, let o = originStation, let d = destinationStation {
-                LiveDeparturesFeed(
-                    origin: o,
-                    destination: d,
-                    date: journeyDate,
-                    selectedTab: $selectedTab,
-                    showingResults: $showingResults
-                )
-                .transition(.move(edge: .trailing).combined(with: .opacity))
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if let saved {
+                modelContext.delete(saved)
             } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("NEW JOURNEY")
-                            .font(.system(size: 11, weight: .black))
-                            .foregroundColor(AdaptiveColor.tertiary.resolve(in: colorScheme))
-                            .tracking(1.5)
-                        Text("Add Train")
-                            .font(.system(size: 22, weight: .black))
-                            .foregroundColor(AdaptiveColor.primary.resolve(in: colorScheme))
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 4)
-
-                    VStack(spacing: 24) {
-                        // Route input card
-                        VStack(spacing: 0) {
-                            // From
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                showingOriginPicker = true
-                            } label: {
-                                HStack(spacing: 14) {
-                                    ZStack {
-                                        Circle()
-                                            .fill(Color.green.opacity(0.20))
-                                            .frame(width: 36, height: 36)
-                                        Circle()
-                                            .fill(Color.green)
-                                            .frame(width: 10, height: 10)
-                                    }
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("FROM")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundColor(AdaptiveColor.tertiary.resolve(in: colorScheme))
-                                            .tracking(1)
-                                        Text(originStation?.name ?? "Select origin station")
-                                            .font(.system(size: 16, weight: .semibold))
-                                            .foregroundColor(originStation == nil ? AdaptiveColor.tertiary.resolve(in: colorScheme) : AdaptiveColor.primary.resolve(in: colorScheme))
-                                    }
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 14)
-                            }
-                            .sheet(isPresented: $showingOriginPicker) {
-                                StationPickerView(selectedStation: $originStation)
-                            }
-
-                            Divider()
-                                .padding(.leading, 66)
-
-                            // To
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                showingDestinationPicker = true
-                            } label: {
-                                HStack(spacing: 14) {
-                                    ZStack {
-                                        Circle()
-                                            .fill(Color.orange.opacity(0.20))
-                                            .frame(width: 36, height: 36)
-                                        Circle()
-                                            .fill(Color.orange)
-                                            .frame(width: 10, height: 10)
-                                    }
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("TO")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundColor(AdaptiveColor.tertiary.resolve(in: colorScheme))
-                                            .tracking(1)
-                                        Text(destinationStation?.name ?? "Select arriving station")
-                                            .font(.system(size: 16, weight: .semibold))
-                                            .foregroundColor(destinationStation == nil ? AdaptiveColor.tertiary.resolve(in: colorScheme) : AdaptiveColor.primary.resolve(in: colorScheme))
-                                    }
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 14)
-                            }
-                            .sheet(isPresented: $showingDestinationPicker) {
-                                StationPickerView(selectedStation: $destinationStation)
-                            }
-
-                            Divider()
-                                .padding(.leading, 66)
-
-                            // Date & Time Picker
-                            HStack(spacing: 14) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(Color.orange.opacity(0.20))
-                                        .frame(width: 36, height: 36)
-                                    Image(systemName: "calendar")
-                                        .font(.system(size: 14, weight: .bold))
-                                        .foregroundColor(.orange)
-                                }
-                                DatePicker(
-                                    "Journey Time",
-                                    selection: $journeyDate,
-                                    displayedComponents: [.date, .hourAndMinute]
-                                )
-                                .labelsHidden()
-                                .environment(\.colorScheme, colorScheme) // ensure proper coloring
-                                Spacer()
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 14)
-                        }
-                        .background(Color(red: 1, green: 1, blue: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .stroke(AdaptiveColor.cardStroke.resolve(in: colorScheme), lineWidth: 1)
-                        )
-
-                        // Search button
-                        Button {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            guard originStation != nil && destinationStation != nil else { return }
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.55)) {
-                                showingResults = true
-                            }
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "magnifyingglass")
-                                    .font(.system(size: 16, weight: .bold))
-                                Text("Search Trains")
-                                    .font(.system(size: 16, weight: .black))
-                            }
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 16)
-                            .background(
-                                (originStation != nil && destinationStation != nil)
-                                    ? Color.appleBlack
-                                    : Color.appleBlack.opacity(0.25)
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        }
-                        .disabled(originStation == nil || destinationStation == nil)
-                        
-                        Spacer(minLength: 40)
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
-                }
-                .transition(.move(edge: .leading).combined(with: .opacity))
+                modelContext.insert(SavedRoute(originCRS: originCRS, destinationCRS: destinationCRS))
             }
+            try? modelContext.save()
+        } label: {
+            Image(systemName: saved == nil ? "star" : "star.fill")
         }
-        .animation(.spring(response: 0.25, dampingFraction: 0.55), value: showingResults)
+        .accessibilityLabel(saved == nil ? "Save route" : "Remove saved route")
     }
 }
 
 // MARK: - Recent Station Searches Manager
 
 class RecentStationSearches {
-    private static let key = "recentStationCRSCodes"
+    /// Also synced through iCloud (CloudSync)
+    static let key = "recentStationCRSCodes"
     private static let maxCount = 15
 
     static func load() -> [UKStation] {
@@ -214,18 +377,29 @@ class RecentStationSearches {
 
 struct StationPickerView: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
     @Binding var selectedStation: UKStation?
     @State private var searchText = ""
     @State private var recentStations: [UKStation] = []
 
+    /// Best first: the station whose code was typed, then names that start with the text,
+    /// then names with a word that does ("Cross" finds "London Kings Cross"), then the rest.
     var filteredStations: [UKStation] {
-        guard !searchText.isEmpty else { return [] }
         let query = searchText.trimmingCharacters(in: .whitespaces)
-        return ukStations.filter {
-            $0.name.localizedCaseInsensitiveContains(query) ||
-            $0.crs.localizedCaseInsensitiveContains(query)
+        guard !query.isEmpty else { return [] }
+
+        func rank(_ station: UKStation) -> Int? {
+            if station.crs.caseInsensitiveCompare(query) == .orderedSame { return 0 }
+            let name = station.name.lowercased(), text = query.lowercased()
+            if name.hasPrefix(text) { return 1 }
+            if name.split(separator: " ").contains(where: { $0.hasPrefix(text) }) { return 2 }
+            if name.contains(text) { return 3 }
+            return nil
         }
+
+        return ukStations
+            .compactMap { station in rank(station).map { (station, $0) } }
+            .sorted { ($0.1, $0.0.name) < ($1.1, $1.0.name) }
+            .map(\.0)
     }
 
     var body: some View {
@@ -234,27 +408,14 @@ struct StationPickerView: View {
                 if searchText.isEmpty {
                     if recentStations.isEmpty {
                         // Empty state — no searches yet
-                        Section {
-                            HStack {
-                                Spacer()
-                                VStack(spacing: 8) {
-                                    Image(systemName: "clock.arrow.circlepath")
-                                        .font(.system(size: 32))
-                                        .foregroundColor(AdaptiveColor.tertiary.resolve(in: colorScheme))
-                                    Text("No recent searches")
-                                        .font(.system(size: 15, weight: .medium))
-                                        .foregroundColor(AdaptiveColor.secondary.resolve(in: colorScheme))
-                                    Text("Start typing to find a station")
-                                        .font(.system(size: 13))
-                                        .foregroundColor(AdaptiveColor.tertiary.resolve(in: colorScheme))
-                                }
-                                Spacer()
-                            }
-                            .padding(.vertical, 40)
-                            .listRowBackground(Color.clear)
-                        }
+                        ContentUnavailableView(
+                            "No Recent Stations",
+                            systemImage: "clock.arrow.circlepath",
+                            description: Text("Start typing to find a station.")
+                        )
+                        .listRowSeparator(.hidden)
                     } else {
-                        Section(header: Text("Recent Searches")) {
+                        Section(header: Text("Recent")) {
                             ForEach(recentStations) { station in
                                 stationRow(station)
                             }
@@ -262,16 +423,8 @@ struct StationPickerView: View {
                     }
                 } else {
                     if filteredStations.isEmpty {
-                        Section {
-                            HStack {
-                                Spacer()
-                                Text("No stations found")
-                                    .foregroundColor(AdaptiveColor.tertiary.resolve(in: colorScheme))
-                                Spacer()
-                            }
-                            .padding(.vertical, 20)
-                            .listRowBackground(Color.clear)
-                        }
+                        ContentUnavailableView.search(text: searchText)
+                            .listRowSeparator(.hidden)
                     } else {
                         Section(header: Text("Results")) {
                             ForEach(filteredStations) { station in
@@ -282,7 +435,7 @@ struct StationPickerView: View {
                 }
             }
             .listStyle(.plain)
-            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search by station name or CRS...")
+            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Station name or code")
             .navigationTitle("Select Station")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -299,292 +452,328 @@ struct StationPickerView: View {
     @ViewBuilder
     private func stationRow(_ station: UKStation) -> some View {
         Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             RecentStationSearches.record(station)
             selectedStation = station
             dismiss()
         } label: {
             HStack {
                 Text(station.name)
-                    .foregroundColor(AdaptiveColor.primary.resolve(in: colorScheme))
+                    .foregroundStyle(Color.ink)
                 Spacer()
                 Text(station.crs)
-                    .font(.system(.subheadline, weight: .bold))
-                    .foregroundColor(AdaptiveColor.tertiary.resolve(in: colorScheme))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.inkSecondary)
+                    .accessibilityHidden(true)
             }
         }
     }
 }
 
-// MARK: - Live Departures Results View
+// MARK: - Search Results
 
-struct LiveDeparturesFeed: View {
-    let origin: UKStation
-    let destination: UKStation
-    let date: Date
-    @Binding var selectedTab: Int
-    @Binding var showingResults: Bool
+struct TrainResultsView: View {
+    let query: TrainSearchQuery
+    /// Set when the train picked is to be the next one of this saved train's journey
+    var continuing: SavedTrain? = nil
+    /// Called once a train has been added to My Trains
+    var onAdded: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var modelContext
     @Query private var savedTrains: [SavedTrain]
 
-    @State private var services: [RTTServiceModel] = []
-    @State private var allFetchedRawServices: [RTTServiceModel] = []
-    @State private var loadedRawCount = 0
-    @State private var isFetchingMore = false
+    @State private var services: [DarwinServiceAdapter] = []
+    @State private var allFetchedServices: [DarwinServiceAdapter] = []
+    @State private var loadedCount = 0
     @State private var isLoading = true
+    @State private var hasSearched = false
     @State private var errorMessage: String?
-    @State private var focusedTrain: RTTServiceModel.ID?
+    /// The train whose details are showing
+    @State private var selectedTrain: DarwinServiceAdapter?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Header
-            HStack(spacing: 16) {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.55)) {
-                        showingResults = false
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                SheetHeader("\(query.origin.name) to \(query.destination.name)", eyebrow: heading)
+
+                // Only for a saved route: its path is what works are matched against
+                EngineeringWorksCard(originCRS: query.origin.crs, destinationCRS: query.destination.crs)
+
+                if isLoading {
+                    ProgressView("Searching departures…")
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 40)
+                } else if let errorMessage = errorMessage {
+                    ContentUnavailableView {
+                        Label("Couldn't Load Trains", systemImage: "wifi.exclamationmark")
+                    } description: {
+                        Text(errorMessage)
+                    } actions: {
+                        Button("Try Again") {
+                            Task { await fetchDepartures() }
+                        }
+                        .buttonStyle(.bordered)
                     }
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundColor(AdaptiveColor.primary.resolve(in: colorScheme))
-                        .padding(8)
-                        .background(AdaptiveColor.subtleFill.resolve(in: colorScheme))
-                        .clipShape(Circle())
+                    .padding(.top, 24)
+                } else if services.isEmpty {
+                    // Kept small: the routes with a change, just below, are the answer
+                    Label("No direct trains at this time.", systemImage: "tram.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.inkSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                        .cardSurface()
+                } else {
+                    LazyVStack(spacing: 10) {
+                        ForEach(services) { service in
+                            Button {
+                                selectedTrain = service
+                            } label: {
+                                DepartureRow(train: service, savedNote: savedNote(for: service))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if loadedCount < allFetchedServices.count {
+                            Button("Show more trains") {
+                                showMoreDepartures()
+                            }
+                            .buttonStyle(.secondary)
+                            .padding(.top, 8)
+                        }
+                    }
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("DEPARTURES")
-                        .font(.system(size: 11, weight: .black))
-                        .foregroundColor(AdaptiveColor.tertiary.resolve(in: colorScheme))
-                        .tracking(1.5)
-                    Text("\(origin.crs) to \(destination.crs)")
-                        .font(.system(size: 22, weight: .black))
-                        .foregroundColor(AdaptiveColor.primary.resolve(in: colorScheme))
+                // Once the direct trains are known: with none, the routes with a change are the answer.
+                // Not while a journey is being built a train at a time: each change is its own search.
+                if !isLoading, errorMessage == nil, continuing == nil {
+                    JourneyOptionsSection(query: query, loadsAtOnce: services.isEmpty, onAdded: onAdded)
                 }
-                Spacer()
             }
             .padding(.horizontal, 20)
-            .padding(.top, 4)
-            .padding(.bottom, 16)
-
-            if isLoading {
-                VStack {
-                    ProgressView("Searching live departures...")
-                        .padding(.top, 40)
-                }
-                .frame(maxWidth: .infinity)
-            } else if let errorMessage = errorMessage {
-                VStack(spacing: 12) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 40))
-                        .foregroundColor(.orange)
-                    Text(errorMessage)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal)
-                    Button("Retry") {
-                        Task { await fetchDepartures() }
-                    }
-                    .padding()
-                }
-                .padding(.top, 40)
-                .frame(maxWidth: .infinity)
-            } else if services.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "tram.fill")
-                        .font(.system(size: 40))
-                        .foregroundColor(AdaptiveColor.tertiary.resolve(in: colorScheme))
-                    Text("No trains found on this route at this time.")
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal)
-                        .foregroundColor(AdaptiveColor.secondary.resolve(in: colorScheme))
-                }
-                .padding(.top, 40)
-                .frame(maxWidth: .infinity)
-            } else {
-                LazyVStack(spacing: 16) {
-                    ForEach(services) { service in
-                        Button {
-                            UINotificationFeedbackGenerator().notificationOccurred(.success)
-                            if !savedTrains.contains(where: { $0.id == service.id }) {
-                                if let data = try? JSONEncoder().encode(service) {
-                                    let newSavedTrain = SavedTrain(id: service.id, serviceData: data)
-                                    modelContext.insert(newSavedTrain)
-                                    try? modelContext.save()
-                                }
-                            }
-                            withAnimation {
-                                showingResults = false
-                            }
-                            selectedTab = 0
-                        } label: {
-                            MyTrainCard(train: service)
-                        }
-                        .buttonStyle(.plain)
-                        .id(service.id)
-                    }
-                    
-                    if loadedRawCount < allFetchedRawServices.count {
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            Task {
-                                await fetchMoreDepartures()
-                            }
-                        } label: {
-                            if isFetchingMore {
-                                ProgressView()
-                                    .padding(.vertical, 16)
-                                    .frame(maxWidth: .infinity)
-                            } else {
-                                Text("See more trains +")
-                                    .font(.system(size: 16, weight: .bold))
-                                    .foregroundColor(.white)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 16)
-                                    .background(Color.appleBlack)
-                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            }
-                        }
-                        .disabled(isFetchingMore)
-                        .padding(.top, 8)
-                        .padding(.bottom, 20)
-                    }
-                }
-                .scrollTargetLayout()
-                .padding(.horizontal, 20)
+            .padding(.bottom, 24)
+        }
+        .background(Color.surface)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                SaveRouteButton(originCRS: query.origin.crs, destinationCRS: query.destination.crs)
             }
         }
-        .scrollPosition(id: $focusedTrain)
-        .onChange(of: focusedTrain) { _, _ in
-            UISelectionFeedbackGenerator().selectionChanged()
+        .navigationDestination(isPresented: Binding(
+            get: { selectedTrain != nil },
+            set: { if !$0 { selectedTrain = nil } }
+        )) {
+            if let train = selectedTrain {
+                // The details a saved train shows, with the button that saves this one
+                JourneyDashboardView(
+                    journey: train.toTrainJourney(),
+                    rawService: train,
+                    onAdd: { add(train) },
+                    addTitle: continuing == nil ? "Add to My Trains" : "Add as Next Train",
+                    savedNote: savedNote(for: train)
+                )
+            }
         }
         .task {
-            await fetchDepartures()
+            // Coming back from a train's details is not a reason to search again
+            if !hasSearched {
+                await fetchDepartures()
+            }
         }
+    }
+
+    /// Names the day when the search is not for today, since the rows only show times.
+    private var heading: String {
+        guard !Calendar.current.isDateInToday(query.date) else { return "Departures" }
+        let day = query.date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+        return "Departures · \(day)"
+    }
+
+    /// Where the user already has this train, if they do.
+    private func savedNote(for train: DarwinServiceAdapter) -> String? {
+        guard let saved = savedTrains.first(where: { $0.service?.isSameJourney(as: train) == true }) else { return nil }
+        if saved.isPast { return "In Rail History" }
+        // A train followed on its own can still become the next one of this journey
+        guard let continuing else { return "In My Trains" }
+        return saved === continuing || (saved.journeyID != nil && saved.journeyID == continuing.journeyID) ? "In This Journey" : nil
+    }
+
+    private func add(_ train: DarwinServiceAdapter) {
+        guard savedNote(for: train) == nil else { return }
+        if let continuing {
+            continuing.addNext(train, in: modelContext)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            onAdded()
+            return
+        }
+        guard let data = try? JSONEncoder().encode(train) else { return }
+        modelContext.insert(SavedTrain(id: train.id, serviceData: data))
+        try? modelContext.save()
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        onAdded()
     }
 
     private func fetchDepartures() async {
+        hasSearched = true
         isLoading = true
         errorMessage = nil
+
         do {
-            let res = try await RTTService.shared.departures(from: origin.crs, on: date, to: destination.crs, timeWindow: 1439)
-            let rawServices = res.services ?? []
-            
-            let dateFormatter = DateFormatter()
-            dateFormatter.dateFormat = "yyyy-MM-dd"
-            let targetDateString = dateFormatter.string(from: date)
-            
-            let sameDayTrains = rawServices.filter { $0.scheduleMetadata?.departureDate == targetDateString }
-            let initialBatch = Array(sameDayTrains.prefix(10))
-            
-            let detailedServices = await resolveDetails(for: initialBatch)
-            
-            await MainActor.run {
-                self.allFetchedRawServices = rawServices
-                self.loadedRawCount = initialBatch.count
-                self.services = detailedServices
-                self.isLoading = false
-            }
+            // Live trains from Darwin and timetabled trains from Realtime Trains, as one list
+            let trains = try await TrainSearch.departures(from: query.origin.crs, to: query.destination.crs, at: query.date)
+            allFetchedServices = trains
+            loadedCount = min(10, trains.count)
+            services = Array(trains.prefix(10))
         } catch {
-            await MainActor.run {
-                self.errorMessage = "Failed to load live data. \(error.localizedDescription)"
-                self.isLoading = false
+            // The screen was left mid-search: nothing went wrong, so search again on return
+            if Task.isCancelled {
+                hasSearched = false
+                return
             }
+            errorMessage = TrainSearch.message(for: error)
         }
+        isLoading = false
     }
-    
-    private func fetchMoreDepartures() async {
-        guard loadedRawCount < allFetchedRawServices.count else { return }
-        
-        await MainActor.run { isFetchingMore = true }
-        
-        let nextBatchSize = min(10, allFetchedRawServices.count - loadedRawCount)
-        let nextBatch = Array(allFetchedRawServices[loadedRawCount ..< (loadedRawCount + nextBatchSize)])
-        
-        let newDetailedServices = await resolveDetails(for: nextBatch)
-        
-        await MainActor.run {
-            self.services.append(contentsOf: newDetailedServices)
-            self.loadedRawCount += nextBatchSize
-            self.isFetchingMore = false
-        }
-    }
-    
-    private func resolveDetails(for batch: [RTTServiceModel]) async -> [RTTServiceModel] {
-        let results = await withTaskGroup(of: (Int, RTTServiceModel?).self) { group in
-            for (index, service) in batch.enumerated() {
-                group.addTask {
-                    var mutableService = service
-                    mutableService.userSearchOriginCRS = origin.crs
-                    mutableService.userSearchDestinationCRS = destination.crs
-                    
-                    guard let identity = service.scheduleMetadata?.identity,
-                          let runDate = service.scheduleMetadata?.departureDate else {
-                        // Fallback mock
-                        let departureTimeStr = mutableService.scheduledDeparture
-                        let dateFormatter = DateFormatter()
-                        dateFormatter.dateFormat = "HH:mm"
-                        if let depTime = dateFormatter.date(from: departureTimeStr) {
-                            let mockArrivalTime = depTime.addingTimeInterval(3600)
-                            mutableService.userSearchDestinationArrivalTime = dateFormatter.string(from: mockArrivalTime)
-                        } else {
-                            mutableService.userSearchDestinationArrivalTime = "--:--"
-                        }
-                        return (index, mutableService)
-                    }
-                    
-                    do {
-                        let details = try await RTTService.shared.serviceDetails(identity: identity, date: runDate)
-                        if let calls = details.service?.locations,
-                           let destCall = calls.first(where: { $0.location?.shortCodes?.contains(destination.crs) == true }) {
-                            
-                            let arrival = destCall.temporalData?.arrival
-                            let actual = arrival?.realtimeActual
-                            let forecast = arrival?.realtimeForecast
-                            let scheduled = arrival?.scheduleAdvertised
-                            
-                            let bestTime = actual ?? forecast ?? scheduled ?? ""
-                            if bestTime.count >= 19 {
-                                let timePart = bestTime.split(separator: "T").last ?? ""
-                                if timePart.count >= 5 {
-                                    mutableService.userSearchDestinationArrivalTime = String(timePart.prefix(5))
-                                } else {
-                                    mutableService.userSearchDestinationArrivalTime = "--:--"
-                                }
-                            } else {
-                                mutableService.userSearchDestinationArrivalTime = "--:--"
-                            }
-                            
-                            if let sched = scheduled, sched.count >= 19 {
-                                let timePart = sched.split(separator: "T").last ?? ""
-                                if timePart.count >= 5 {
-                                    mutableService.userSearchDestinationScheduledArrivalTime = String(timePart.prefix(5))
-                                }
-                            }
-                        } else {
-                            mutableService.userSearchDestinationArrivalTime = "--:--"
-                        }
-                    } catch {
-                        mutableService.userSearchDestinationArrivalTime = "--:--"
-                    }
-                    
-                    return (index, mutableService)
-                }
-            }
-            
-            var unordered = [(Int, RTTServiceModel)]()
-            for await result in group {
-                if let s = result.1 { unordered.append((result.0, s)) }
-            }
-            return unordered.sorted { $0.0 < $1.0 }.map { $1 }
-        }
-        return results
+
+    private func showMoreDepartures() {
+        let nextCount = min(loadedCount + 10, allFetchedServices.count)
+        services = Array(allFetchedServices.prefix(nextCount))
+        loadedCount = nextCount
     }
 }
 
 #Preview {
-    AddTrainSheetView(selectedTab: .constant(2), currentDetent: .constant(.compact))
+    AddTrainView(draft: .constant(TrainSearchDraft()))
+        .modelContainer(for: [SavedTrain.self, SavedRoute.self], inMemory: true)
 }
 
+// MARK: - Continuing a Journey
+
+/// Above the search when the train picked will be the next one of a journey: which train
+/// it follows, and when that gets in.
+struct ContinuingCard: View {
+    let previous: DarwinServiceAdapter
+
+    var body: some View {
+        let arrivalCRS = previous.userSearchDestinationCRS ?? previous.destinationCRS
+        let arrival = previous.userSearchDestinationArrivalTime ?? previous.userSearchDestinationScheduledArrivalTime
+
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: "arrow.triangle.branch")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(Color.brand)
+                .frame(width: 36, height: 36)
+                .background(Color.brandTint, in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("After the \(previous.scheduledDeparture) to \(UKStation.name(for: arrivalCRS))")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.ink)
+                Text("Due in at \(arrival ?? "--:--"). Choose where the next train goes, or change From if you'll walk to another station.")
+                    .font(.footnote)
+                    .foregroundStyle(Color.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .cardSurface()
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - Departure Row
+
+/// One train in the search results. Every row is the same route, so the row leads with what
+/// tells the trains apart: when each leaves and arrives.
+struct DepartureRow: View {
+    let train: DarwinServiceAdapter
+    /// Where the user already has this train ("In My Trains"), if they do
+    var savedNote: String? = nil
+
+    /// The platform only once there is one: "Platform TBC" on every row says nothing
+    private var facts: String {
+        [train.durationText, DarwinServiceAdapter.isKnownPlatform(train.platform) ? "Platform \(train.platform)" : nil]
+            .compactMap { $0 }
+            .joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    time(
+                        scheduled: train.scheduledDeparture,
+                        expected: train.realtimeDeparture,
+                        isLate: train.departureDelayMinutes > 0
+                    )
+                    Image(systemName: "arrow.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.inkTertiary)
+                    time(
+                        scheduled: train.userSearchDestinationScheduledArrivalTime ?? train.userSearchDestinationArrivalTime,
+                        expected: train.userSearchDestinationArrivalTime,
+                        isLate: train.arrivalDelayMinutes > 0
+                    )
+                }
+                .monospacedDigit()
+
+                HStack(spacing: 6) {
+                    // A logo stands apart by itself; a name needs a dot before what follows
+                    if OperatorBrand.from(code: train.atocCode) != nil {
+                        OperatorLogoBadge(atocCode: train.atocCode, compact: true, inSlot: true)
+                    } else {
+                        Text(train.atocName ?? "Unknown operator")
+                        if !facts.isEmpty {
+                            Text("·")
+                        }
+                    }
+                    // A long operator name gives way before the duration and platform do
+                    Text(facts)
+                        .layoutPriority(1)
+                }
+                .font(.footnote)
+                .foregroundStyle(Color.inkSecondary)
+                .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            VStack(alignment: .trailing, spacing: 6) {
+                StatusPill(train.trainStatus)
+                if let savedNote {
+                    Label(savedNote, systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.inkSecondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color.inkTertiary)
+        }
+        .padding(16)
+        .cardSurface()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([train.spokenSummary, train.durationText.map { "takes \($0)" }, savedNote].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityHint("Shows the train's details")
+    }
+
+    /// The time to go by, large: the expected one, with the timetable's struck out when they differ.
+    @ViewBuilder
+    private func time(scheduled: String?, expected: String?, isLate: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text((isLate ? expected : scheduled) ?? "--:--")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(train.isCancelledService ? Color.inkSecondary : (isLate ? Color.statusDelayed : Color.ink))
+                .strikethrough(train.isCancelledService)
+            if isLate, let scheduled {
+                Text(scheduled)
+                    .font(.caption)
+                    .foregroundStyle(Color.inkSecondary)
+                    .strikethrough()
+            }
+        }
+    }
+}

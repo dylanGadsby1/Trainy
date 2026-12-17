@@ -1,5 +1,36 @@
 import Foundation
 
+import Foundation
+import CoreLocation
+import SwiftUI
+
+// MARK: - Train Status
+
+enum TrainStatus {
+    /// `scheduled` is a timetabled train that no live feed is reporting on yet
+    case onTime, delayed, cancelled, arriving, scheduled
+
+    var label: String {
+        switch self {
+        case .onTime:   return "On time"
+        case .scheduled: return "Scheduled"
+        case .delayed:  return "Delayed"
+        case .cancelled: return "Cancelled"
+        case .arriving: return "Arriving"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .onTime:   return .statusOnTime
+        case .scheduled: return .statusScheduled
+        case .delayed:  return .statusDelayed
+        case .cancelled: return .statusCancelled
+        case .arriving: return .statusArriving
+        }
+    }
+}
+
 // MARK: - RTT API Models
 
 struct RTTSearchResponse: Codable {
@@ -132,6 +163,8 @@ struct RTTServiceModel: Codable, Identifiable {
 struct RTTTemporalData: Codable {
     let arrival: RTTTimeNode?
     let departure: RTTTimeNode?
+    /// "CALL", "PASS", "ORIGIN" and so on
+    let displayAs: String?
 }
 
 struct RTTTimeNode: Codable {
@@ -141,12 +174,45 @@ struct RTTTimeNode: Codable {
     let isCancelled: Bool?
 }
 
+extension RTTTimeNode {
+    /// "HH:mm" from an RTT local date-time such as "2026-10-12T19:05:00"
+    static func clock(_ dateTime: String?) -> String? {
+        guard let time = dateTime?.split(separator: "T").last, time.count >= 5 else { return nil }
+        return String(time.prefix(5))
+    }
+
+    /// The public timetable time
+    var scheduledClock: String? {
+        Self.clock(scheduleAdvertised)
+    }
+
+    /// The actual time if the train has been through, otherwise the forecast when it is later
+    /// than the timetable, otherwise the timetable. An early forecast is only the working
+    /// timetable's slack, so it is not shown as a change.
+    var expectedClock: String? {
+        if let actual = Self.clock(realtimeActual) {
+            return actual
+        }
+        if let forecast = Self.clock(realtimeForecast),
+           DarwinTime.delay(scheduled: scheduledClock, expected: forecast) > 0 {
+            return forecast
+        }
+        return scheduledClock ?? Self.clock(realtimeForecast)
+    }
+
+    /// The day of the timetable time, "yyyy-MM-dd"
+    var scheduledDay: String? {
+        scheduleAdvertised.map { String($0.prefix(10)) }
+    }
+}
+
 struct RTTLocationMetadata: Codable {
     let platform: RTTPlatformNode?
 }
 
 struct RTTPlatformNode: Codable {
     let planned: String?
+    let forecast: String?
     let actual: String?
 }
 
@@ -154,13 +220,19 @@ struct RTTScheduleMetadata: Codable {
     let uniqueIdentity: String?
     let operatorName: RTTOperator?
     let identity: String?
+    /// The day the train leaves its own origin, which can be the day before it reaches the user's station
     let departureDate: String?
+    /// "TRAIN", "BUS" and so on
+    let modeType: String?
+    let inPassengerService: Bool?
     
     enum CodingKeys: String, CodingKey {
         case uniqueIdentity
         case operatorName = "operator"
         case identity
         case departureDate
+        case modeType
+        case inPassengerService
     }
 }
 
@@ -218,6 +290,15 @@ let knownStationCoordinates: [String: CLLocationCoordinate2D] = Dictionary(
     uniqueKeysWithValues: ukStations.map { ($0.crs, $0.coordinate) }
 )
 
+extension UKStation {
+    private static let namesByCRS = Dictionary(ukStations.map { ($0.crs, $0.name) }, uniquingKeysWith: { first, _ in first })
+
+    /// The station's name, or the code itself for one that is not in the list.
+    static func name(for crs: String) -> String {
+        namesByCRS[crs] ?? crs
+    }
+}
+
 // MARK: - Service Detail Models
 
 struct RTTServiceDetailResponse: Codable {
@@ -231,4 +312,31 @@ struct RTTServiceDetailInner: Codable {
 struct RTTCall: Codable {
     let location: RTTLocationNode?
     let temporalData: RTTTemporalData?
+    let locationMetadata: RTTLocationMetadata?
+
+    func isCall(at crs: String) -> Bool {
+        location?.shortCodes?.contains(crs) == true
+    }
+}
+
+extension DarwinServiceAdapter.Stop {
+    /// A Realtime Trains calling point. Nil for a place the train only passes through,
+    /// which has no public time.
+    /// - Parameter crs: The station code to use, when it is already known.
+    init?(rtt call: RTTCall, crs: String? = nil, isLast: Bool) {
+        let times = call.temporalData
+        guard times?.displayAs != "PASS",
+              let code = crs ?? call.location?.shortCodes?.first,
+              let time = isLast ? (times?.arrival ?? times?.departure) : (times?.departure ?? times?.arrival),
+              let scheduled = time.scheduledClock else { return nil }
+
+        self.init(
+            crs: code,
+            name: call.location?.description ?? code,
+            scheduled: scheduled,
+            expected: time.expectedClock ?? scheduled,
+            hasCalled: time.realtimeActual != nil,
+            isCancelled: time.isCancelled == true
+        )
+    }
 }
