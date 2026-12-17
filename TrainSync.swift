@@ -17,7 +17,28 @@ import WidgetKit
 final class TrainSync {
 
     static let shared = TrainSync()
-    private init() {}
+
+    /// Where the trains are read from. Tests give their own, so no request leaves the device.
+    struct Feeds {
+        /// Darwin's live boards: nil while Darwin is not listing the train
+        var live: (DarwinServiceAdapter) async -> DarwinServiceAdapter?
+        /// Finds a train's Realtime Trains identity
+        var timetableIdentity: (DarwinServiceAdapter) async -> String?
+        /// Realtime Trains: nil when the train could not be read
+        var timetable: (DarwinServiceAdapter) async -> DarwinServiceAdapter?
+
+        static let standard = Feeds(
+            live: { await DarwinService.shared.refreshed($0) },
+            timetableIdentity: { await RTTService.shared.identity(for: $0) },
+            timetable: { await RTTService.shared.refreshed($0) }
+        )
+    }
+
+    private let feeds: Feeds
+
+    init(feeds: Feeds = .standard) {
+        self.feeds = feeds
+    }
 
     private var isSyncing = false
 
@@ -49,7 +70,7 @@ final class TrainSync {
         let connectionsBefore = savedTrains.connectionStates
 
         for saved in savedTrains {
-            guard let train = saved.service, needsRefresh(saved, train),
+            guard let train = saved.service, Self.needsRefresh(saved, train),
                   let updated = await refreshed(train),
                   updated != train,
                   // The train may have been removed while the request was in flight
@@ -112,41 +133,40 @@ final class TrainSync {
     }
 
     /// The latest version of `train` from whichever feed can see it, or nil if neither can right now.
-    func refreshed(_ train: DarwinServiceAdapter) async -> DarwinServiceAdapter? {
-        if let live = await DarwinService.shared.refreshed(train) {
+    func refreshed(_ train: DarwinServiceAdapter, now: Date = Date()) async -> DarwinServiceAdapter? {
+        if let live = await feeds.live(train) {
             return live
         }
 
         // Darwin is not listing it: too early, too late, or the request failed
-        let now = Date()
         let key = train.rttIdentity ?? train.id
-        if let last = lastTimetableCheck[key], now.timeIntervalSince(last) < timetableInterval(for: train, now: now) {
+        if let last = lastTimetableCheck[key], now.timeIntervalSince(last) < Self.timetableInterval(for: train, now: now) {
             return nil
         }
         lastTimetableCheck[key] = now
 
         var train = train
         if train.rttIdentity == nil {
-            train.rttIdentity = await RTTService.shared.identity(for: train)
+            train.rttIdentity = await feeds.timetableIdentity(train)
         }
         // Even when the read fails, hand back the identity so it is not looked up again
-        return await RTTService.shared.refreshed(train) ?? train
+        return await feeds.timetable(train) ?? train
     }
 
     // MARK: - Rules
 
-    private func needsRefresh(_ saved: SavedTrain, _ train: DarwinServiceAdapter) -> Bool {
+    static func needsRefresh(_ saved: SavedTrain, _ train: DarwinServiceAdapter, now: Date = Date()) -> Bool {
         guard saved.isPast else { return true }
 
         // A train moves to Rail History at its expected arrival. Keep following it for a
         // while after that, so the history records when it really arrived.
         guard train.hasArrived != true, !train.isCancelledService,
               let finished = saved.movedToPastAt else { return false }
-        return Date().timeIntervalSince(finished) < 3 * 3600
+        return now.timeIntervalSince(finished) < 3 * 3600
     }
 
     /// The timetable rarely changes hours ahead; a running train needs a closer watch.
-    private func timetableInterval(for train: DarwinServiceAdapter, now: Date) -> TimeInterval {
+    static func timetableInterval(for train: DarwinServiceAdapter, now: Date) -> TimeInterval {
         guard let departure = train.scheduledDepartureDate, departure > now else { return 5 * 60 }
         return 30 * 60
     }
@@ -157,25 +177,27 @@ final class TrainSync {
         for saved in savedTrains where !saved.isPast {
             guard let train = saved.service else { continue }
 
-            // A cancelled train stays in My Trains until it would have left, so the user
-            // sees what happened and can switch to another train. Otherwise a train moves
-            // to Rail History once its real (with-delay) arrival time has passed, or four
-            // hours after it was due to leave when no arrival time is known.
-            let finishedAt: Date?
-            if train.isCancelledService {
-                finishedAt = now >= (train.scheduledDepartureDate ?? now) ? now : nil
-            } else if let arrival = train.expectedArrivalDate {
-                finishedAt = now >= arrival ? arrival : nil
-            } else {
-                let departure = train.scheduledDepartureDate ?? saved.addedAt
-                finishedAt = now.timeIntervalSince(departure) > 4 * 3600 ? now : nil
-            }
-
-            if let finishedAt = finishedAt {
+            if let finishedAt = Self.finishedAt(train, addedAt: saved.addedAt, now: now) {
                 saved.isPast = true
                 saved.movedToPastAt = finishedAt
                 LiveActivityManager.shared.endTracking(for: train)
             }
+        }
+    }
+
+    /// When a train still in My Trains finished, so that it moves to Rail History; nil while
+    /// it has not. A cancelled train stays in My Trains until it would have left, so the user
+    /// sees what happened and can switch to another train. Otherwise a train moves to Rail
+    /// History once its real (with-delay) arrival time has passed, or four hours after it
+    /// was due to leave when no arrival time is known.
+    static func finishedAt(_ train: DarwinServiceAdapter, addedAt: Date, now: Date) -> Date? {
+        if train.isCancelledService {
+            return now >= (train.scheduledDepartureDate ?? now) ? now : nil
+        } else if let arrival = train.expectedArrivalDate {
+            return now >= arrival ? arrival : nil
+        } else {
+            let departure = train.scheduledDepartureDate ?? addedAt
+            return now.timeIntervalSince(departure) > 4 * 3600 ? now : nil
         }
     }
 }

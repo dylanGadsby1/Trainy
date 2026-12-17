@@ -251,6 +251,7 @@ The app sources sit at the repository root. The **Trainy** target compiles them,
 <br />
 
 - **Widget extension.** [`Trainy RTT API Live Activities/`](Trainy%20RTT%20API%20Live%20Activities/) holds the Live Activity and Dynamic Island layouts and [`NextTrainWidget.swift`](Trainy%20RTT%20API%20Live%20Activities/NextTrainWidget.swift).
+- **Unit tests.** [`TrainyTests/`](TrainyTests/) covers the hand-off from Realtime Trains to Darwin in `TrainSync.swift` and the Delay Repay rules, using Swift Testing. Run them with ⌘U on an iOS Simulator. They make no network requests, but the app target still needs `Secrets.swift` to build.
 - **Server.** [`server/`](server/) is a Cloudflare Worker with no dependencies. A cron trigger checks every followed train against Darwin once a minute and sends APNs pushes. Device records live in Workers KV. Run the tests with `npm test` on Node 20+.
 - **Leftovers.** The Python and Ruby scripts at the root (`test_*.py`, `fetch_stations*.py`, `scratch*.py`, `add_*.rb`), `rtt_openapi.yml`, `rtt_response.json`, the `ukStations_*generated.swift` files and the Swift files inside `Trainy.xcodeproj/` are from early API exploration. None of them are part of the build.
 

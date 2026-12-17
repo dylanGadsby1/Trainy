@@ -46,6 +46,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		C7E5700100000000000000A7 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AA000028 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA000024;
+			remoteInfo = Trainy;
+		};
 		BA6DA47530350817003AC6CF /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = AA000028 /* Project object */;
@@ -106,6 +113,7 @@
 		BA9450E3307C6000009275DA /* EngineeringWorksStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineeringWorksStore.swift; sourceTree = "<group>"; };
 		BA9450E1307C6000009275DA /* EngineeringWorks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EngineeringWorks.swift; sourceTree = "<group>"; };
 		BA9450A6307C6000009275DA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		C7E5700100000000000000A1 /* TrainyTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TrainyTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -120,6 +128,7 @@
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		BA6DA46730350815003AC6CF /* Trainy RTT API Live Activities */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (BA6DA47B30350817003AC6CF /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = "Trainy RTT API Live Activities"; sourceTree = "<group>"; };
+		C7E5700100000000000000A2 /* TrainyTests */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = TrainyTests; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -139,6 +148,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C7E5700100000000000000A5 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -147,6 +163,7 @@
 			children = (
 				AA000007 /* Trainy.app */,
 				BA6DA46130350815003AC6CF /* Trainy RTT API Live ActivitiesExtension.appex */,
+				C7E5700100000000000000A1 /* TrainyTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -187,6 +204,7 @@
 				AA000022,
 				BA6DA46730350815003AC6CF /* Trainy RTT API Live Activities */,
 				BA6DA46230350815003AC6CF /* Frameworks */,
+				C7E5700100000000000000A2 /* TrainyTests */,
 				AA000009 /* Products */,
 				0A2A4E50914AFB27A912A03D /* RTTModels.swift */,
 				05DD45C3A4FC38119FB9EB6D /* RTTService.swift */,
@@ -251,6 +269,27 @@
 			productReference = BA6DA46130350815003AC6CF /* Trainy RTT API Live ActivitiesExtension.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		C7E5700100000000000000A3 /* TrainyTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C7E5700100000000000000AB /* Build configuration list for PBXNativeTarget "TrainyTests" */;
+			buildPhases = (
+				C7E5700100000000000000A4 /* Sources */,
+				C7E5700100000000000000A5 /* Frameworks */,
+				C7E5700100000000000000A6 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				C7E5700100000000000000A8 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				C7E5700100000000000000A2 /* TrainyTests */,
+			);
+			name = TrainyTests;
+			productName = TrainyTests;
+			productReference = C7E5700100000000000000A1 /* TrainyTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -266,6 +305,10 @@
 					};
 					BA6DA46030350815003AC6CF = {
 						CreatedOnToolsVersion = 26.2;
+					};
+					C7E5700100000000000000A3 = {
+						CreatedOnToolsVersion = 26.2;
+						TestTargetID = AA000024;
 					};
 				};
 			};
@@ -284,6 +327,7 @@
 			targets = (
 				AA000024 /* Trainy */,
 				BA6DA46030350815003AC6CF /* Trainy RTT API Live ActivitiesExtension */,
+				C7E5700100000000000000A3 /* TrainyTests */,
 			);
 		};
 /* End PBXProject section */
@@ -298,6 +342,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		BA6DA45F30350815003AC6CF /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C7E5700100000000000000A6 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -353,6 +404,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C7E5700100000000000000A4 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -360,6 +418,11 @@
 			isa = PBXTargetDependency;
 			target = BA6DA46030350815003AC6CF /* Trainy RTT API Live ActivitiesExtension */;
 			targetProxy = BA6DA47530350817003AC6CF /* PBXContainerItemProxy */;
+		};
+		C7E5700100000000000000A8 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA000024 /* Trainy */;
+			targetProxy = C7E5700100000000000000A7 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -613,6 +676,42 @@
 			};
 			name = Release;
 		};
+		C7E5700100000000000000A9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.dylangadsby.TrainyTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Trainy.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Trainy";
+			};
+			name = Debug;
+		};
+		C7E5700100000000000000AA /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.dylangadsby.TrainyTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Trainy.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Trainy";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -639,6 +738,15 @@
 			buildConfigurations = (
 				BA6DA47930350817003AC6CF /* Debug */,
 				BA6DA47A30350817003AC6CF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C7E5700100000000000000AB /* Build configuration list for PBXNativeTarget "TrainyTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C7E5700100000000000000A9 /* Debug */,
+				C7E5700100000000000000AA /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
